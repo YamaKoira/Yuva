@@ -1,0 +1,58 @@
+[package]
+name = "yuva"
+version = "0.6.5"
+edition = "2024"
+
+[dependencies]
+drag = "2.1"
+eframe = { version = "0.36", features = ["persistence", "glow"] }
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+    "ico",
+    "tiff",
+    "tga",
+    "qoi",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+trash = "5"
+little_exif = "0.6"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+rfd = "0.15"
+rayon = "1"
+libmpv2 = { version = "6", optional = true }
+serde = { version = "1", features = ["derive"] }
+
+# Used to release the mouse button after a native drag-and-drop (see main.rs).
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
+# Video playback needs libmpv; see libmpv/README.txt and build-video.bat.
+[features]
+video = ["dep:libmpv2"]
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# egui and image decoding are painfully slow at opt-level 0.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Vendored copy of `drag` with one change: on Windows it allows both Copy and
+# Move, so Ctrl/Shift work during the drag like in Explorer.
+[patch.crates-io]
+drag = { path = "vendor/drag" }

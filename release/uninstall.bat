@@ -1,0 +1,72 @@
+
+@echo off
+setlocal
+title Yuva Uninstaller
+
+set "INSTALL_DIR=%ProgramFiles%\Yuva"
+set "CAPS=Software\Yuva\Capabilities"
+
+:: Request administrator privileges.
+net session >nul 2>&1
+if errorlevel 1 (
+    powershell -NoProfile -Command "Start-Process -FilePath '%ComSpec%' -ArgumentList '/c """"%~f0""""' -Verb RunAs"
+    exit /b
+)
+
+if not exist "%INSTALL_DIR%\yuva.exe" (
+    echo Yuva installation was not found.
+    pause
+    exit /b 1
+)
+
+tasklist /FI "IMAGENAME eq yuva.exe" /NH | findstr /I /X "yuva.exe" >nul
+if not errorlevel 1 (
+    echo Please close Yuva before uninstalling.
+    pause
+    exit /b 1
+)
+
+echo.
+echo This will remove Yuva from:
+echo %INSTALL_DIR%
+echo.
+choice /C YN /M "Uninstall Yuva"
+if errorlevel 2 exit /b 0
+
+:: Remove the application registration.
+reg delete "HKLM\Software\RegisteredApplications" /v Yuva /f >nul 2>&1
+reg delete "HKLM\Software\Yuva" /f >nul 2>&1
+
+for %%E in (png apng jpg jpeg jpe jfif gif webp bmp tif tiff ico tga qoi) do call :unregister "%%E"
+
+reg delete "HKLM\Software\Classes\Applications\yuva.exe" /f >nul 2>&1
+
+del /f /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Yuva.lnk" >nul 2>&1
+
+:: Use a separate process to remove the installation directory,
+:: including this running script.
+set "CLEANUP=%TEMP%\YuvaCleanup-%RANDOM%.bat"
+(
+    echo @echo off
+    echo timeout /t 2 /nobreak ^>nul
+    echo del /f /q "%INSTALL_DIR%\yuva.exe"
+    echo del /f /q "%INSTALL_DIR%\install.bat"
+    echo del /f /q "%INSTALL_DIR%\uninstall.bat"
+    echo cd /d "%TEMP%"
+    echo rmdir "%INSTALL_DIR%" 2^>nul
+    echo del /f /q "%%~f0"
+) > "%CLEANUP%"
+
+start "" /b "%ComSpec%" /c ""%CLEANUP%""
+
+echo.
+echo Yuva has been unregistered and removal has started.
+echo.
+exit /b 0
+
+:unregister
+set "EXT=%~1"
+set "PROGID=Yuva.Image.%~1"
+reg delete "HKLM\Software\Classes\%PROGID%" /f >nul 2>&1
+reg delete "HKLM\Software\Classes\.%EXT%\OpenWithProgids" /v "%PROGID%" /f >nul 2>&1
+exit /b 0
