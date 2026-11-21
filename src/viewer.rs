@@ -388,6 +388,13 @@ impl Yuva {
         let image_rect =
             Rect::from_center_size(rect.center() + self.pan_offset, display_size);
 
+        // Let a playing video render no larger than it is shown.
+        if self.video_active {
+            if let Some(video) = &self.video {
+                video.set_render_hint(display_size.x * ctx.pixels_per_point());
+            }
+        }
+
         let painter = ui.painter();
 
         paint_background(painter, rect, &self.settings);

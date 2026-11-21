@@ -83,8 +83,13 @@ mod real {
         texture: glow::Texture,
         fbo: glow::Framebuffer,
         id: egui::TextureId,
+        /// Size of the storage mpv draws into: as large as the picture is shown.
         width: i32,
         height: i32,
+        /// Size the picture has as far as the layout is concerned (the video's
+        /// own size, capped at `MAX_TEXTURE_SIDE`), whatever the storage is.
+        full_width: i32,
+        full_height: i32,
     }
 
     /// A command for the helper thread that talks to one mpv instance.
@@ -144,6 +149,9 @@ mod real {
         mpv: &'static Mpv,
         client: Mpv,
         seen: Seen,
+        /// How many physical pixels wide the picture is drawn right now (0 =
+        /// unknown). mpv renders no larger than that, which saves GPU and memory.
+        render_hint: Cell<f32>,
         /// Runs pause / seek / volume changes off the UI thread.
         worker: mpsc::Sender<Job>,
         render: RenderContext<'static>,
@@ -283,6 +291,7 @@ mod real {
                 mpv,
                 client,
                 seen: Seen::new(),
+                render_hint: Cell::new(0.0),
                 worker,
                 render,
                 gl,
@@ -429,7 +438,9 @@ mod real {
 
             // After a (re)start, draw the current picture even if no "new frame"
             // flag arrived, so a paused standby player always holds frame 0.
-            let needs_render = flags & 1 != 0 || (self.restart_seen && !self.fresh_frame);
+            let needs_render = flags & 1 != 0
+                || (self.restart_seen && !self.fresh_frame)
+                || self.target_needs_resize();
 
             if needs_render && self.render_frame(frame) {
                 if self.restart_seen {
@@ -464,10 +475,44 @@ mod real {
             }
         }
 
-        fn ensure_target(&mut self, frame: &mut eframe::Frame, width: i32, height: i32) -> bool {
-            let scale = (MAX_TEXTURE_SIDE as f64 / width.max(height) as f64).min(1.0);
-            let width = ((width as f64 * scale).round() as i32).max(1);
-            let height = ((height as f64 * scale).round() as i32).max(1);
+        /// (storage width, storage height, full width, full height) for a video
+        /// of the given size. The storage follows how big the picture is drawn,
+        /// in steps of an eighth so it is not reallocated all the time.
+        fn target_dims(&self, native_width: i32, native_height: i32) -> (i32, i32, i32, i32) {
+            let scale = (MAX_TEXTURE_SIDE as f64 / native_width.max(native_height) as f64).min(1.0);
+            let full_width = ((native_width as f64 * scale).round() as i32).max(1);
+            let full_height = ((native_height as f64 * scale).round() as i32).max(1);
+
+            let hint = self.render_hint.get() as f64;
+
+            let step = if hint > 0.0 {
+                ((hint / full_width as f64 * 8.0).ceil() / 8.0).clamp(0.125, 1.0)
+            } else {
+                1.0
+            };
+
+            let width = ((full_width as f64 * step).round() as i32).max(1);
+            let height = ((full_height as f64 * step).round() as i32).max(1);
+
+            (width, height, full_width, full_height)
+        }
+
+        /// True when the picture is now shown at a size the storage no longer fits.
+        fn target_needs_resize(&self) -> bool {
+            let (Some(target), Some((native_width, native_height))) =
+                (&self.target, self.display_size())
+            else {
+                return false;
+            };
+
+            let (width, height, _, _) = self.target_dims(native_width, native_height);
+
+            target.width != width || target.height != height
+        }
+
+        fn ensure_target(&mut self, frame: &mut eframe::Frame, native_width: i32, native_height: i32) -> bool {
+            let (width, height, full_width, full_height) =
+                self.target_dims(native_width, native_height);
 
             if let Some(target) = &mut self.target {
                 if target.width == width && target.height == height {
@@ -494,6 +539,8 @@ mod real {
 
                 target.width = width;
                 target.height = height;
+                target.full_width = full_width;
+                target.full_height = full_height;
                 return true;
             }
 
@@ -581,6 +628,8 @@ mod real {
                 id,
                 width,
                 height,
+                full_width,
+                full_height,
             });
 
             true
@@ -654,9 +703,13 @@ mod real {
         }
 
         pub fn texture(&self) -> Option<(egui::TextureId, egui::Vec2)> {
-            self.target
-                .as_ref()
-                .map(|target| (target.id, egui::vec2(target.width as f32, target.height as f32)))
+            // The layout sees the full size; the storage behind it may be smaller.
+            self.target.as_ref().map(|target| {
+                (
+                    target.id,
+                    egui::vec2(target.full_width as f32, target.full_height as f32),
+                )
+            })
         }
 
         pub fn video_size(&self) -> Option<(u32, u32)> {
@@ -1055,6 +1108,14 @@ mod real {
             self.players[self.active].texture()
         }
 
+        /// Tell the players how many physical pixels wide the picture is drawn,
+        /// so mpv does not render more pixels than are shown.
+        pub fn set_render_hint(&self, physical_width: f32) {
+            for player in &self.players {
+                player.render_hint.set(physical_width);
+            }
+        }
+
         pub fn video_size(&self) -> Option<(u32, u32)> {
             self.players[self.active].video_size()
         }
@@ -1188,6 +1249,8 @@ mod stub {
         pub fn texture(&self) -> Option<(egui::TextureId, egui::Vec2)> {
             None
         }
+
+        pub fn set_render_hint(&self, _physical_width: f32) {}
 
         pub fn video_size(&self) -> Option<(u32, u32)> {
             None
