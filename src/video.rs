@@ -66,7 +66,7 @@ mod real {
         ffi::CString,
         ffi::c_void,
         path::{Path, PathBuf},
-        sync::Arc,
+        sync::{Arc, mpsc},
         time::{Duration, Instant},
     };
 
@@ -87,10 +87,65 @@ mod real {
         height: i32,
     }
 
+    /// A command for the helper thread that talks to one mpv instance.
+    type Job = Box<dyn FnOnce(&Mpv) + Send>;
+
+    /// Last known values of the properties Yuva needs on every frame.
+    ///
+    /// Asking mpv for a property makes the caller wait until mpv's own thread
+    /// has time to answer, and that thread can be busy for a couple of hundred
+    /// milliseconds after a seek. Done from the UI thread, that froze the whole
+    /// window each time a video looped. So mpv tells us about changes instead
+    /// (see the `observe_property` calls) and the UI reads these copies.
+    struct Seen {
+        paused: Cell<bool>,
+        eof: Cell<bool>,
+        muted: Cell<bool>,
+        volume: Cell<f64>,
+        time_pos: Cell<Option<f64>>,
+        duration: Cell<Option<f64>>,
+        dwidth: Cell<i64>,
+        dheight: Cell<i64>,
+    }
+
+    impl Seen {
+        fn new() -> Self {
+            Self {
+                paused: Cell::new(false),
+                eof: Cell::new(false),
+                muted: Cell::new(false),
+                volume: Cell::new(100.0),
+                time_pos: Cell::new(None),
+                duration: Cell::new(None),
+                dwidth: Cell::new(0),
+                dheight: Cell::new(0),
+            }
+        }
+
+        fn update(&self, name: &str, change: libmpv2::events::PropertyData<'_>) {
+            use libmpv2::events::PropertyData::{Double, Flag, Int64};
+
+            match (name, change) {
+                ("pause", Flag(value)) => self.paused.set(value),
+                ("eof-reached", Flag(value)) => self.eof.set(value),
+                ("mute", Flag(value)) => self.muted.set(value),
+                ("volume", Double(value)) => self.volume.set(value),
+                ("time-pos", Double(value)) => self.time_pos.set(Some(value)),
+                ("duration", Double(value)) => self.duration.set(Some(value)),
+                ("dwidth", Int64(value)) => self.dwidth.set(value),
+                ("dheight", Int64(value)) => self.dheight.set(value),
+                _ => {}
+            }
+        }
+    }
+
     /// One mpv instance. The public `VideoPlayer` below drives two of them.
     struct Player {
         mpv: &'static Mpv,
         client: Mpv,
+        seen: Seen,
+        /// Runs pause / seek / volume changes off the UI thread.
+        worker: mpsc::Sender<Job>,
         render: RenderContext<'static>,
         gl: Arc<glow::Context>,
         target: Option<Target>,
@@ -117,6 +172,23 @@ mod real {
     }
 
     impl Player {
+        /// Hand a job to the helper thread; it runs in order, off the UI thread.
+        fn run(&self, job: impl FnOnce(&Mpv) + Send + 'static) {
+            let _ = self.worker.send(Box::new(job));
+        }
+
+        /// Wait (briefly) until everything handed to the helper thread is done,
+        /// so a new file is never loaded under a pending pause or seek.
+        fn sync_worker(&self) {
+            let (done, wait) = mpsc::channel();
+
+            self.run(move |_| {
+                let _ = done.send(());
+            });
+
+            let _ = wait.recv_timeout(Duration::from_millis(1000));
+        }
+
         pub fn new(
             gl: Arc<glow::Context>,
             proc_address: GlProc,
@@ -168,6 +240,19 @@ mod real {
             let repaint = ctx.clone();
             render.set_update_callback(move || repaint.request_repaint());
 
+            // Pause, seek and volume changes wait for mpv's thread to be free,
+            // so they run on a small helper thread instead of the UI thread.
+            let (worker, jobs) = mpsc::channel::<Job>();
+
+            std::thread::Builder::new()
+                .name("mpv-commands".to_owned())
+                .spawn(move || {
+                    for job in jobs {
+                        job(mpv);
+                    }
+                })
+                .map_err(|error| format!("Could not start the mpv command thread: {error}"))?;
+
             let mut client = mpv
                 .create_client(None)
                 .map_err(|error| format!("Could not create the mpv event client: {error}"))?;
@@ -176,11 +261,29 @@ mod real {
             let wake = ctx.clone();
             client.set_wakeup_callback(move || wake.request_repaint());
 
+            // mpv reports changes to these; see `Seen`.
+            for (id, name, format) in [
+                (1, "pause", libmpv2::Format::Flag),
+                (2, "eof-reached", libmpv2::Format::Flag),
+                (3, "time-pos", libmpv2::Format::Double),
+                (4, "duration", libmpv2::Format::Double),
+                (5, "dwidth", libmpv2::Format::Int64),
+                (6, "dheight", libmpv2::Format::Int64),
+                (7, "volume", libmpv2::Format::Double),
+                (8, "mute", libmpv2::Format::Flag),
+            ] {
+                if let Err(error) = client.observe_property(name, format, id) {
+                    tracing::warn!(property = name, error = %error, "Could not observe mpv property");
+                }
+            }
+
             tracing::info!("mpv started");
 
             Ok(Self {
                 mpv,
                 client,
+                seen: Seen::new(),
+                worker,
                 render,
                 gl,
                 target: None,
@@ -206,6 +309,11 @@ mod real {
             muted: bool,
             looping: bool,
         ) -> Result<(), String> {
+            self.sync_worker();
+            self.seen.eof.set(false);
+            self.seen.time_pos.set(None);
+            self.seen.paused.set(paused);
+
             let _ = self.mpv.set_property("pause", paused);
             let _ = self.mpv.set_property("volume", volume);
             let _ = self.mpv.set_property("mute", muted);
@@ -230,6 +338,7 @@ mod real {
         /// Unload the file so nothing keeps it open (Windows refuses to move or
         /// delete a file that is still open).
         pub fn stop(&mut self) {
+            self.sync_worker();
             let _ = self.mpv.command("stop", &[]);
             self.loading = false;
             self.pending_start = None;
@@ -249,23 +358,35 @@ mod real {
         pub fn tick(&mut self, frame: &mut eframe::Frame) -> VideoEvents {
             let mut events = VideoEvents::default();
 
-            while let Some(event) = self.client.wait_event(0.0) {
+            // A property that became unavailable also comes back as `None`, so
+            // look at a fixed number of events rather than stopping at the first.
+            for _ in 0..64 {
+                let Some(event) = self.client.wait_event(0.0) else {
+                    continue;
+                };
+
                 match event {
+                    Ok(libmpv2::events::Event::PropertyChange { name, change, .. }) => {
+                        self.seen.update(name, change);
+                    }
                     Ok(libmpv2::events::Event::FileLoaded) => {
                         events.loaded = true;
                         self.loading = false;
                         self.file_ready = true;
 
-                        if let Ok(decoder) = self.mpv.get_property::<String>("hwdec-current") {
-                            tracing::debug!(hwdec = %decoder, "Video decoder in use");
-                        }
+                        // Only for the log: each of these waits for mpv.
+                        if tracing::enabled!(tracing::Level::DEBUG) {
+                            if let Ok(decoder) = self.mpv.get_property::<String>("hwdec-current") {
+                                tracing::debug!(hwdec = %decoder, "Video decoder in use");
+                            }
 
-                        tracing::debug!(
-                            audio_buffer = ?self.mpv.get_property::<f64>("audio-buffer").ok(),
-                            video_sync = ?self.mpv.get_property::<String>("video-sync").ok(),
-                            audio_device = ?self.mpv.get_property::<String>("current-ao").ok(),
-                            "mpv playback settings"
-                        );
+                            tracing::debug!(
+                                audio_buffer = ?self.mpv.get_property::<f64>("audio-buffer").ok(),
+                                video_sync = ?self.mpv.get_property::<String>("video-sync").ok(),
+                                audio_device = ?self.mpv.get_property::<String>("current-ao").ok(),
+                                "mpv playback settings"
+                            );
+                        }
 
                         // Make sure the remembered volume really is the one in use.
                         let _ = self.mpv.set_property("volume", self.volume);
@@ -333,8 +454,8 @@ mod real {
         }
 
         fn display_size(&self) -> Option<(i32, i32)> {
-            let width = self.mpv.get_property::<i64>("dwidth").ok()?;
-            let height = self.mpv.get_property::<i64>("dheight").ok()?;
+            let width = self.seen.dwidth.get();
+            let height = self.seen.dheight.get();
 
             if width > 0 && height > 0 {
                 Some((width as i32, height as i32))
@@ -515,7 +636,7 @@ mod real {
         }
 
         pub fn eof_reached(&self) -> bool {
-            self.mpv.get_property::<bool>("eof-reached").unwrap_or(false)
+            self.seen.eof.get()
         }
 
         /// True once a restart finished and its first picture is in our texture.
@@ -527,6 +648,8 @@ mod real {
         pub fn begin_rearm(&mut self) {
             self.restart_seen = false;
             self.fresh_frame = false;
+            self.seen.eof.set(false);
+            self.seen.time_pos.set(Some(0.0));
             self.seek_to(0.0);
         }
 
@@ -542,27 +665,30 @@ mod real {
         }
 
         pub fn position(&self) -> Option<f64> {
-            self.mpv.get_property::<f64>("time-pos").ok()
+            self.seen.time_pos.get()
         }
 
         pub fn duration(&self) -> Option<f64> {
-            self.mpv.get_property::<f64>("duration").ok()
+            self.seen.duration.get()
         }
 
         pub fn paused(&self) -> bool {
-            self.mpv.get_property::<bool>("pause").unwrap_or(false)
+            self.seen.paused.get()
         }
 
         pub fn muted(&self) -> bool {
-            self.mpv.get_property::<bool>("mute").unwrap_or(false)
+            self.seen.muted.get()
         }
 
         pub fn volume(&self) -> f64 {
-            self.mpv.get_property::<f64>("volume").unwrap_or(100.0)
+            self.seen.volume.get()
         }
 
         pub fn set_paused(&self, paused: bool) {
-            let _ = self.mpv.set_property("pause", paused);
+            self.seen.paused.set(paused);
+            self.run(move |mpv| {
+                let _ = mpv.set_property("pause", paused);
+            });
         }
 
         pub fn toggle_pause(&self) {
@@ -570,7 +696,10 @@ mod real {
         }
 
         pub fn set_muted(&self, muted: bool) {
-            let _ = self.mpv.set_property("mute", muted);
+            self.seen.muted.set(muted);
+            self.run(move |mpv| {
+                let _ = mpv.set_property("mute", muted);
+            });
         }
 
         #[allow(dead_code)]
@@ -579,7 +708,12 @@ mod real {
         }
 
         pub fn set_volume(&self, volume: f64) {
-            let _ = self.mpv.set_property("volume", volume.clamp(0.0, 100.0));
+            let volume = volume.clamp(0.0, 100.0);
+
+            self.seen.volume.set(volume);
+            self.run(move |mpv| {
+                let _ = mpv.set_property("volume", volume);
+            });
         }
 
         pub fn set_looping(&self, looping: bool) {
@@ -626,15 +760,15 @@ mod real {
         }
 
         pub fn seek_to(&self, seconds: f64) {
-            let _ = self
-                .mpv
-                .command("seek", &[&format!("{seconds:.3}"), "absolute"]);
+            self.run(move |mpv| {
+                let _ = mpv.command("seek", &[&format!("{seconds:.3}"), "absolute"]);
+            });
         }
 
         pub fn seek_by(&self, seconds: f64) {
-            let _ = self
-                .mpv
-                .command("seek", &[&format!("{seconds:.3}"), "relative"]);
+            self.run(move |mpv| {
+                let _ = mpv.command("seek", &[&format!("{seconds:.3}"), "relative"]);
+            });
         }
 
         /// One-line summary for the Properties window.
@@ -775,6 +909,7 @@ mod real {
         }
 
         pub fn tick(&mut self, frame: &mut eframe::Frame) -> VideoEvents {
+            let tick_began = Instant::now();
             let active = self.active;
             let standby_index = 1 - active;
 
@@ -855,6 +990,14 @@ mod real {
 
                 let wait = Duration::from_secs_f64(remaining.min(0.5)) + Duration::from_millis(15);
                 self.ctx.request_repaint_after(wait);
+            }
+
+            // Anything slow here freezes the window; leave a note in the log.
+            if tick_began.elapsed() > Duration::from_millis(20) {
+                tracing::debug!(
+                    milliseconds = tick_began.elapsed().as_millis() as u64,
+                    "Slow video tick"
+                );
             }
 
             events
