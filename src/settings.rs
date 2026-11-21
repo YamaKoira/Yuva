@@ -1,0 +1,108 @@
+//! Saved settings and the small enums the settings window uses.
+
+#[allow(unused_imports)]
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum BackgroundStyle {
+    #[default]
+    Solid,
+    Checkerboard,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub(crate) struct Settings {
+    pub(crate) background_style: BackgroundStyle,
+    /// Solid background colour as `#RRGGBB`.
+    pub(crate) background_hex: String,
+    pub(crate) favorites_dir: String,
+    pub(crate) wrap_around: bool,
+    pub(crate) video_loop: bool,
+    /// Remembers the last mute state, so "start muted" is just that.
+    pub(crate) video_muted: bool,
+    pub(crate) video_volume: f64,
+    pub(crate) video_click_to_pause: bool,
+    /// GPU decoding for videos (falls back to software when off).
+    pub(crate) video_hwdec: bool,
+    /// Extra mpv options, e.g. `audio-buffer=0.05`, applied when a video opens.
+    pub(crate) video_extra_options: String,
+    /// ffmpeg for video and animation conversions (empty: PATH, or next to yuva.exe).
+    pub(crate) ffmpeg_path: String,
+    /// Mipmaps for images, so large pictures look smooth when zoomed out.
+    pub(crate) smooth_downscaling: bool,
+    /// Images preloaded on each side of the current one.
+    pub(crate) preload_distance: u32,
+    /// Memory for the decoded-image cache, in megabytes.
+    pub(crate) cache_megabytes: u32,
+    /// Programs used by right-click > Open in editor.
+    pub(crate) image_editor: String,
+    pub(crate) video_editor: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            background_style: BackgroundStyle::Solid,
+            background_hex: "#000000".to_owned(),
+            favorites_dir: String::new(),
+            wrap_around: true,
+            video_loop: true,
+            video_muted: false,
+            video_volume: 70.0,
+            video_click_to_pause: true,
+            video_hwdec: true,
+            video_extra_options: String::new(),
+            ffmpeg_path: String::new(),
+            smooth_downscaling: true,
+            preload_distance: DEFAULT_PRELOAD_DISTANCE,
+            cache_megabytes: DEFAULT_CACHE_MEGABYTES,
+            image_editor: String::new(),
+            video_editor: String::new(),
+        }
+    }
+}
+
+/// What the Browse buttons in Settings are choosing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickTarget {
+    FavoritesFolder,
+    ImageEditor,
+    VideoEditor,
+    Ffmpeg,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    General,
+    Controls,
+    About,
+}
+
+/// Accepts `#RRGGBB`, `RRGGBB`, `#RGB` and `RGB`.
+pub(crate) fn parse_hex_color(text: &str) -> Option<egui::Color32> {
+    let digits = text.trim().trim_start_matches('#');
+
+    if !digits.is_ascii() {
+        return None;
+    }
+
+    let byte = |range: std::ops::Range<usize>| u8::from_str_radix(&digits[range], 16).ok();
+
+    match digits.len() {
+        6 => Some(egui::Color32::from_rgb(
+            byte(0..2)?,
+            byte(2..4)?,
+            byte(4..6)?,
+        )),
+        3 => {
+            let nibble = |index: usize| byte(index..index + 1).map(|value| value * 17);
+            Some(egui::Color32::from_rgb(nibble(0)?, nibble(1)?, nibble(2)?))
+        }
+        _ => None,
+    }
+}
