@@ -1780,19 +1780,9 @@ fn paint_arrow(
     rect: Rect,
     texture: Option<egui::TextureId>,
     direction: f32,
-    alpha: f32,
+    gray: u8,
 ) {
-    if alpha <= 0.001 {
-        return;
-    }
-
-    let opacity = (alpha * 255.0).round() as u8;
-
-    painter.rect_filled(
-        rect,
-        5.0,
-        egui::Color32::from_rgba_unmultiplied(64, 64, 64, opacity),
-    );
+    painter.rect_filled(rect, 5.0, egui::Color32::from_gray(gray));
 
     if let Some(texture) = texture {
         let icon = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.62));
@@ -1801,7 +1791,7 @@ fn paint_arrow(
             texture,
             icon,
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            egui::Color32::from_white_alpha(opacity),
+            egui::Color32::WHITE,
         );
         return;
     }
@@ -1813,7 +1803,7 @@ fn paint_arrow(
     let head_upper = Pos2::new(center.x - direction * 3.0, center.y - 6.0);
     let head_lower = Pos2::new(center.x - direction * 3.0, center.y + 6.0);
 
-    let stroke = egui::Stroke::new(2.5, egui::Color32::from_white_alpha(opacity));
+    let stroke = egui::Stroke::new(2.5, egui::Color32::WHITE);
 
     painter.line_segment([shaft_start, tip], stroke);
     painter.line_segment([head_upper, tip], stroke);
@@ -4792,84 +4782,7 @@ impl Yuva {
             egui::Color32::WHITE,
         );
 
-        // Navigation arrows (only with several images).
         let pointer = ctx.input(|i| i.pointer.hover_pos());
-
-        if self.files.len() > 1 && !modal {
-            let left_rect = Rect::from_min_size(
-                Pos2::new(rect.left() + 8.0, rect.center().y - 22.0),
-                Vec2::splat(44.0),
-            );
-
-            let right_rect = Rect::from_min_size(
-                Pos2::new(rect.right() - 52.0, rect.center().y - 22.0),
-                Vec2::splat(44.0),
-            );
-
-            let left_zone = Rect::from_min_size(
-                Pos2::new(rect.left(), rect.center().y - 64.0),
-                Vec2::new(80.0, 128.0),
-            );
-
-            let right_zone = Rect::from_min_size(
-                Pos2::new(rect.right() - 80.0, rect.center().y - 64.0),
-                Vec2::new(80.0, 128.0),
-            );
-
-            let left_hovered = pointer.is_some_and(|p| left_zone.contains(p));
-            let right_hovered = pointer.is_some_and(|p| right_zone.contains(p));
-
-            let left_alpha = ctx.animate_value_with_time(
-                ui.id().with("left-arrow-alpha"),
-                if left_hovered { 1.0 } else { 0.0 },
-                0.18,
-            );
-
-            let right_alpha = ctx.animate_value_with_time(
-                ui.id().with("right-arrow-alpha"),
-                if right_hovered { 1.0 } else { 0.0 },
-                0.18,
-            );
-
-            if (left_alpha > 0.0 && left_alpha < 1.0)
-                || (right_alpha > 0.0 && right_alpha < 1.0)
-            {
-                ctx.request_repaint();
-            }
-
-            let left_response = ui.interact(
-                left_rect,
-                ui.id().with("previous-image"),
-                egui::Sense::click(),
-            );
-
-            let right_response = ui.interact(
-                right_rect,
-                ui.id().with("next-image"),
-                egui::Sense::click(),
-            );
-
-            paint_arrow(
-                painter,
-                left_rect,
-                self.arrow_left.as_ref().map(|texture| texture.id()),
-                -1.0,
-                left_alpha,
-            );
-            paint_arrow(
-                painter,
-                right_rect,
-                self.arrow_right.as_ref().map(|texture| texture.id()),
-                1.0,
-                right_alpha,
-            );
-
-            if left_response.clicked() {
-                self.navigate(&ctx, -1);
-            } else if right_response.clicked() {
-                self.navigate(&ctx, 1);
-            }
-        }
 
         // Top-left status pill: notice > rotating > converting > loading.
         if let Some(expires_at) = self.notice.as_ref().map(|(_, at)| *at) {
@@ -4912,10 +4825,9 @@ impl Yuva {
 
         self.show_video_controls(ui, rect, pointer);
 
-        // Top-left corner: status pill and Fit button, shown while hovering it.
-        let zone = Rect::from_min_size(rect.min, Vec2::new(480.0, 56.0));
-        let zone_hovered = !modal && pointer.is_some_and(|p| zone.contains(p));
-
+        // Top-left corner: status pill plus the Fit, Refresh and previous /
+        // next buttons, shown while hovering it. Everything you need for
+        // browsing sits in one spot, so the mouse never has to cross the window.
         let label = if let Some((text, _)) = &self.notice {
             Some(text.clone())
         } else if rotating_visible {
@@ -4928,19 +4840,27 @@ impl Yuva {
             None
         };
 
-        let mut next_x = rect.min.x + 12.0;
+        // The button row never moves. Status messages ("Loading...", "First
+        // image", ...) appear underneath it, so a message popping up can't shift
+        // the buttons while you are clicking through a folder.
+        let next_x = rect.min.x + 12.0;
+        let row_height = measure_pill(painter, Pos2::ZERO, "Fit").height();
+        let mut below_y = rect.min.y + 12.0 + row_height + 8.0;
 
         if let Some(text) = label {
             let pill = paint_pill(
                 painter,
-                rect.min + Vec2::new(12.0, 12.0),
+                Pos2::new(next_x, below_y),
                 &text,
                 egui::Color32::from_gray(64),
             );
-            next_x = pill.right() + 8.0;
+            below_y = pill.bottom() + 8.0;
         }
 
-        // Progress panel for long conversions, under the Fit / Refresh row.
+        let zone = Rect::from_min_size(rect.min, Vec2::new(300.0, 56.0));
+        let zone_hovered = !modal && pointer.is_some_and(|p| zone.contains(p));
+
+        // Progress panel for long conversions, under the status message.
         if let Some(task) = &self.convert_task {
             if let Some(progress) = &task.progress {
                 let value = progress.load(Ordering::Relaxed);
@@ -4948,9 +4868,8 @@ impl Yuva {
 
                 ctx.request_repaint_after(Duration::from_millis(if known { 150 } else { 33 }));
 
-                let row_height = measure_pill(painter, Pos2::ZERO, "Fit").height();
                 let panel = Rect::from_min_size(
-                    rect.min + Vec2::new(12.0, 12.0 + row_height + 8.0),
+                    Pos2::new(next_x, below_y),
                     Vec2::new(230.0, 26.0),
                 );
                 painter.rect_filled(panel, 5.0, egui::Color32::from_gray(64));
@@ -5036,6 +4955,56 @@ impl Yuva {
             if refresh_response.clicked() {
                 self.refresh_requested = true;
                 ctx.request_repaint();
+            }
+
+            // Previous / next, right beside Fit and Refresh (only with several
+            // images). The arrow keys keep working as before.
+            if self.files.len() > 1 {
+                let side = fit_rect.height();
+                let top = rect.min.y + 12.0;
+
+                let previous_rect = Rect::from_min_size(
+                    Pos2::new(refresh_rect.right() + 8.0, top),
+                    Vec2::splat(side),
+                );
+                let next_rect = Rect::from_min_size(
+                    Pos2::new(previous_rect.right() + 4.0, top),
+                    Vec2::splat(side),
+                );
+
+                let previous_response = ui.interact(
+                    previous_rect,
+                    ui.id().with("previous-image"),
+                    egui::Sense::click(),
+                );
+                let next_response = ui.interact(
+                    next_rect,
+                    ui.id().with("next-image"),
+                    egui::Sense::click(),
+                );
+
+                let button_fill = |hovered: bool| if hovered { 100 } else { 64 };
+
+                paint_arrow(
+                    painter,
+                    previous_rect,
+                    self.arrow_left.as_ref().map(|texture| texture.id()),
+                    -1.0,
+                    button_fill(previous_response.hovered()),
+                );
+                paint_arrow(
+                    painter,
+                    next_rect,
+                    self.arrow_right.as_ref().map(|texture| texture.id()),
+                    1.0,
+                    button_fill(next_response.hovered()),
+                );
+
+                if previous_response.clicked() {
+                    self.navigate(&ctx, -1);
+                } else if next_response.clicked() {
+                    self.navigate(&ctx, 1);
+                }
             }
         }
 

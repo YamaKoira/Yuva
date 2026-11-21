@@ -9,7 +9,7 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 ## Features
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
-- **Fast folder navigation.** Use the arrow keys or on-screen arrows to move between images in the same folder. Neighbouring images are decoded in the background and cached to make navigation feel immediate.
+- **Fast folder navigation.** Use the arrow keys, or the previous/next buttons in the top-left corner (right beside Fit and Refresh), to move between images in the same folder. Neighbouring images are decoded in the background and cached to make navigation feel immediate.
 - **Zoom and pan.** Zoom with the mouse wheel, zooming around the cursor; drag to pan when zoomed in. Fit the image to the window again at any time.
 - **Animated images.** GIF and animated WebP files play in the viewer.
 - **Useful file operations.** Rename files, move them to the Recycle Bin, or permanently delete them after confirmation.
