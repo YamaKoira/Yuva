@@ -1,0 +1,452 @@
+//! Video playback inside the viewer: loading, resuming and the controls.
+
+#[allow(unused_imports)]
+use super::*;
+
+impl Yuva {
+    pub(crate) fn ensure_video(&mut self, ctx: &egui::Context) -> bool {
+        if self.video.is_some() {
+            return true;
+        }
+
+        if self.video_init_failed {
+            return false;
+        }
+
+        let (Some(gl), Some(proc_address)) = (self.gl.clone(), self.gl_proc.clone()) else {
+            self.video_init_failed = true;
+            tracing::error!("Video needs the OpenGL renderer");
+            return false;
+        };
+
+        match VideoPlayer::new(gl, proc_address, ctx.clone()) {
+            Ok(player) => {
+                self.video = Some(player);
+                true
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "Video playback is unavailable");
+                self.video_init_failed = true;
+                false
+            }
+        }
+    }
+
+    pub(crate) fn stop_video(&mut self) {
+        if self.video_active {
+            if let Some(video) = &mut self.video {
+                video.stop();
+            }
+
+            self.video_active = false;
+            self.video_scrubbing = false;
+        }
+    }
+
+    pub(crate) fn start_video_wanted(&mut self, ctx: &egui::Context, path: &Path) {
+        if !self.ensure_video(ctx) {
+            self.wanted = None;
+            self.load_error = Some("Video playback is unavailable".to_owned());
+            self.set_notice("Video playback is unavailable", NOTICE_ERROR);
+            ctx.request_repaint();
+            return;
+        }
+
+        self.video_loaded_at = None;
+
+        let volume = self.settings.video_volume;
+        let muted = self.settings.video_muted;
+        let looping = self.settings.video_loop;
+
+        let hwdec = self.settings.video_hwdec;
+        let extra = self.settings.video_extra_options.clone();
+
+        let result = match self.video.as_mut() {
+            Some(video) => {
+                video.set_hardware_decoding(hwdec);
+                video.apply_options(&extra);
+                video.load(path, None, false, volume, muted, looping)
+            }
+            None => return,
+        };
+
+        if let Err(error) = result {
+            tracing::error!(path = %path.display(), error = %error, "Could not load video");
+            self.wanted_failed(ctx);
+        }
+
+        ctx.request_repaint();
+    }
+
+    /// mpv reported the file as open: do the same bookkeeping as for a picture.
+    pub(crate) fn commit_video_wanted(&mut self, ctx: &egui::Context) {
+        let Some(wanted) = self.wanted.take() else {
+            return;
+        };
+
+        match wanted.index {
+            Some(index) => self.current_file = index,
+            None => {
+                let mut files = self.take_open_scan(&wanted.path);
+
+                if !files.contains(&wanted.path) {
+                    files.push(wanted.path.clone());
+                    sort_files(&mut files);
+                }
+
+                self.current_file = files
+                    .iter()
+                    .position(|file| file == &wanted.path)
+                    .unwrap_or(0);
+                self.files = files;
+            }
+        }
+
+        self.title_path = Some(wanted.path.clone());
+
+        self.video_active = true;
+        self.current = None;
+        self.current_frame = 0;
+        self.zoom_scale = None;
+        self.fill = false;
+        self.pan_offset = Vec2::ZERO;
+        self.load_error = None;
+        self.notice = wanted
+            .notice
+            .map(|text| (text.to_owned(), Instant::now() + NOTICE_SHORT));
+
+        tracing::info!(
+            path = %wanted.path.display(),
+            index = self.current_file + 1,
+            total = self.files.len(),
+            "Showing video"
+        );
+
+        self.prefetch_neighbours(wanted.direction);
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn update_video(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let Some(video) = self.video.as_mut() else {
+            return;
+        };
+
+        let events = video.tick(frame);
+
+        let video_wanted = self
+            .wanted
+            .as_ref()
+            .is_some_and(|wanted| video::is_video_path(&wanted.path));
+
+        if let Some(error) = events.failed {
+            tracing::error!(error = %error, "Video failed");
+
+            if video_wanted {
+                self.wanted_failed(ctx);
+            } else {
+                self.set_notice("Could not play video", NOTICE_ERROR);
+                ctx.request_repaint();
+            }
+        } else if video_wanted {
+            // Keep showing what was on screen until the new video's first
+            // picture is ready, so nothing from the previous video flashes by.
+            if events.loaded {
+                self.video_loaded_at.get_or_insert_with(Instant::now);
+            }
+
+            let overdue = self
+                .video_loaded_at
+                .is_some_and(|since| since.elapsed() > Duration::from_millis(1500));
+
+            if events.first_frame || overdue {
+                self.video_loaded_at = None;
+                self.commit_video_wanted(ctx);
+            } else if self.video_loaded_at.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// Let go of the current video's file, remembering where it was.
+    pub(crate) fn release_video(&mut self) -> Option<VideoResume> {
+        if !self.video_active {
+            return None;
+        }
+
+        let path = self.files.get(self.current_file)?.clone();
+        let video = self.video.as_mut()?;
+
+        let resume = VideoResume {
+            path,
+            position: video.position(),
+            paused: video.paused(),
+        };
+
+        video.stop();
+        Some(resume)
+    }
+
+    pub(crate) fn resume_video(&mut self, ctx: &egui::Context, resume: VideoResume) {
+        if !resume.path.exists() {
+            return;
+        }
+
+        let volume = self.settings.video_volume;
+        let muted = self.settings.video_muted;
+        let looping = self.settings.video_loop;
+
+        let hwdec = self.settings.video_hwdec;
+        let extra = self.settings.video_extra_options.clone();
+
+        if let Some(video) = self.video.as_mut() {
+            video.set_hardware_decoding(hwdec);
+            video.apply_options(&extra);
+
+            if let Err(error) = video.load(
+                &resume.path,
+                resume.position,
+                resume.paused,
+                volume,
+                muted,
+                looping,
+            ) {
+                tracing::error!(error = %error, "Could not resume video");
+            }
+        }
+
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn apply_video_settings(&self) {
+        if !self.video_active {
+            return;
+        }
+
+        if let Some(video) = &self.video {
+            video.set_volume(self.settings.video_volume);
+            video.set_muted(self.settings.video_muted);
+            video.set_looping(self.settings.video_loop);
+            video.set_hardware_decoding(self.settings.video_hwdec);
+        }
+    }
+
+    /// Play / pause, seek bar, time and volume, shown while hovering the
+    /// bottom of the window.
+    pub(crate) fn show_video_controls(&mut self, ui: &egui::Ui, rect: Rect, pointer: Option<Pos2>) {
+        if !self.video_active {
+            return;
+        }
+
+        let Some(video) = self.video.as_ref() else {
+            return;
+        };
+
+        let position = video.position().unwrap_or(0.0);
+        let duration = video.duration().unwrap_or(0.0);
+        let paused = video.paused();
+        let muted = video.muted();
+        let volume = video.volume();
+
+        let zone = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.bottom() - 120.0),
+            rect.right_bottom(),
+        );
+
+        if !self.video_scrubbing && !pointer.is_some_and(|p| zone.contains(p)) {
+            return;
+        }
+
+        let painter = ui.painter();
+        let white = egui::Color32::WHITE;
+        let faint = egui::Color32::from_white_alpha(60);
+        let highlight = egui::Color32::from_white_alpha(30);
+        let id = ui.id().with("video-controls");
+
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.left() + 16.0, rect.bottom() - 56.0),
+            Vec2::new((rect.width() - 32.0).max(0.0), 40.0),
+        );
+        painter.rect_filled(bar, 8.0, egui::Color32::from_black_alpha(170));
+
+        let mut actions: Vec<VideoAction> = Vec::new();
+        let mut scrubbing = false;
+
+        // Play / pause.
+        let play = Rect::from_min_size(bar.min + Vec2::new(4.0, 4.0), Vec2::splat(32.0));
+        let play_response = ui.interact(play, id.with("play"), egui::Sense::click());
+
+        if play_response.hovered() {
+            painter.rect_filled(play, 6.0, highlight);
+        }
+
+        let center = play.center();
+
+        if paused {
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(center.x - 5.0, center.y - 8.0),
+                    Pos2::new(center.x - 5.0, center.y + 8.0),
+                    Pos2::new(center.x + 9.0, center.y),
+                ],
+                white,
+                egui::Stroke::NONE,
+            ));
+        } else {
+            for offset in [-4.5_f32, 4.5] {
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        Pos2::new(center.x + offset, center.y),
+                        Vec2::new(4.0, 16.0),
+                    ),
+                    1.0,
+                    white,
+                );
+            }
+        }
+
+        if play_response.clicked() {
+            actions.push(VideoAction::TogglePause);
+        }
+
+        // Time.
+        let time_text = format!("{} / {}", format_clock(position), format_clock(duration));
+        let time_rect = painter.text(
+            Pos2::new(play.right() + 10.0, bar.center().y),
+            Align2::LEFT_CENTER,
+            time_text,
+            FontId::proportional(14.0),
+            white,
+        );
+
+        // Volume slider and mute button on the right.
+        let volume_rect = Rect::from_min_size(
+            Pos2::new(bar.right() - 100.0, bar.center().y - 8.0),
+            Vec2::new(88.0, 16.0),
+        );
+        let mute_rect = Rect::from_min_size(
+            Pos2::new(volume_rect.left() - 60.0, bar.min.y + 4.0),
+            Vec2::new(52.0, 32.0),
+        );
+
+        let mute_response = ui.interact(mute_rect, id.with("mute"), egui::Sense::click());
+
+        if mute_response.hovered() {
+            painter.rect_filled(mute_rect, 6.0, highlight);
+        }
+
+        painter.text(
+            mute_rect.center(),
+            Align2::CENTER_CENTER,
+            if muted { "Muted" } else { "Mute" },
+            FontId::proportional(14.0),
+            if muted { egui::Color32::LIGHT_RED } else { white },
+        );
+
+        if mute_response.clicked() {
+            actions.push(VideoAction::ToggleMute);
+        }
+
+        let volume_response =
+            ui.interact(volume_rect, id.with("volume"), egui::Sense::click_and_drag());
+        let volume_track =
+            Rect::from_center_size(volume_rect.center(), Vec2::new(volume_rect.width(), 4.0));
+        let volume_fraction = (volume / 100.0).clamp(0.0, 1.0) as f32;
+
+        painter.rect_filled(volume_track, 2.0, faint);
+        painter.rect_filled(
+            Rect::from_min_max(
+                volume_track.min,
+                Pos2::new(
+                    volume_track.min.x + volume_track.width() * volume_fraction,
+                    volume_track.max.y,
+                ),
+            ),
+            2.0,
+            white,
+        );
+        painter.circle_filled(
+            Pos2::new(
+                volume_track.min.x + volume_track.width() * volume_fraction,
+                volume_track.center().y,
+            ),
+            5.0,
+            white,
+        );
+
+        if volume_response.dragged() || volume_response.clicked() {
+            if let Some(point) = volume_response.interact_pointer_pos() {
+                let fraction = ((point.x - volume_track.left()) / volume_track.width())
+                    .clamp(0.0, 1.0);
+                actions.push(VideoAction::SetVolume(fraction as f64 * 100.0));
+            }
+        }
+
+        // Seek bar between the time and the volume controls.
+        let seek_rect = Rect::from_min_max(
+            Pos2::new(time_rect.right() + 14.0, bar.center().y - 10.0),
+            Pos2::new(mute_rect.left() - 14.0, bar.center().y + 10.0),
+        );
+
+        if seek_rect.width() > 24.0 && duration > 0.0 {
+            let seek_response =
+                ui.interact(seek_rect, id.with("seek"), egui::Sense::click_and_drag());
+            let track = Rect::from_center_size(seek_rect.center(), Vec2::new(seek_rect.width(), 6.0));
+            let fraction = (position / duration).clamp(0.0, 1.0) as f32;
+            let knob_x = track.min.x + track.width() * fraction;
+
+            painter.rect_filled(track, 3.0, faint);
+            painter.rect_filled(
+                Rect::from_min_max(track.min, Pos2::new(knob_x, track.max.y)),
+                3.0,
+                white,
+            );
+            painter.circle_filled(
+                Pos2::new(knob_x, track.center().y),
+                if seek_response.hovered() || seek_response.dragged() {
+                    7.0
+                } else {
+                    5.0
+                },
+                white,
+            );
+
+            if seek_response.dragged() || seek_response.clicked() {
+                scrubbing = seek_response.dragged();
+
+                if let Some(point) = seek_response.interact_pointer_pos() {
+                    let fraction =
+                        ((point.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
+                    actions.push(VideoAction::SeekTo(fraction * duration));
+                }
+            }
+        }
+
+        self.video_scrubbing = scrubbing;
+
+        for action in actions {
+            let Some(video) = self.video.as_ref() else {
+                break;
+            };
+
+            match action {
+                VideoAction::TogglePause => video.toggle_pause(),
+                VideoAction::SeekTo(seconds) => video.seek_to(seconds),
+                VideoAction::SetVolume(level) => {
+                    video.set_volume(level);
+                    self.settings.video_volume = level;
+
+                    if muted && level > 0.0 {
+                        video.set_muted(false);
+                        self.settings.video_muted = false;
+                    }
+                }
+                VideoAction::ToggleMute => {
+                    video.toggle_mute();
+                    self.settings.video_muted = video.muted();
+                }
+            }
+        }
+    }
+
+    // ----- rotating ---------------------------------------------------------
+}

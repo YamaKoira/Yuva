@@ -1,0 +1,315 @@
+//! The Settings window and its folder pickers.
+
+#[allow(unused_imports)]
+use super::*;
+
+impl Yuva {
+    pub(crate) fn open_settings(&mut self, tab: SettingsTab) {
+        self.settings_open = true;
+        self.settings_tab = tab;
+    }
+
+    pub(crate) fn pick_path(&mut self, ctx: &egui::Context, target: PickTarget) {
+        if self.folder_pick.is_some() {
+            return;
+        }
+
+        let current = match target {
+            PickTarget::FavoritesFolder => self.settings.favorites_dir.clone(),
+            PickTarget::ImageEditor => self.settings.image_editor.clone(),
+            PickTarget::VideoEditor => self.settings.video_editor.clone(),
+            PickTarget::Ffmpeg => self.settings.ffmpeg_path.clone(),
+        };
+
+        let start = PathBuf::from(current.trim());
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let picked = match target {
+                PickTarget::FavoritesFolder => {
+                    let mut dialog = rfd::FileDialog::new().set_title("Choose favorites folder");
+
+                    if start.is_dir() {
+                        dialog = dialog.set_directory(&start);
+                    }
+
+                    dialog.pick_folder()
+                }
+                PickTarget::ImageEditor | PickTarget::VideoEditor | PickTarget::Ffmpeg => {
+                    let mut dialog = rfd::FileDialog::new().set_title("Choose the editor program");
+
+                    if let Some(parent) = start.parent().filter(|parent| parent.is_dir()) {
+                        dialog = dialog.set_directory(parent);
+                    }
+
+                    dialog.pick_file()
+                }
+            };
+
+            let _ = tx.send(picked);
+            thread_ctx.request_repaint();
+        });
+
+        self.folder_pick = Some((target, rx));
+    }
+
+    pub(crate) fn poll_folder_pick(&mut self) {
+        let Some(attempt) = self
+            .folder_pick
+            .as_ref()
+            .map(|(target, rx)| (*target, rx.try_recv()))
+        else {
+            return;
+        };
+
+        match attempt {
+            (target, Ok(picked)) => {
+                if let Some(path) = picked {
+                    let text = path.to_string_lossy().into_owned();
+
+                    match target {
+                        PickTarget::FavoritesFolder => self.settings.favorites_dir = text,
+                        PickTarget::ImageEditor => self.settings.image_editor = text,
+                        PickTarget::VideoEditor => self.settings.video_editor = text,
+                        PickTarget::Ffmpeg => self.settings.ffmpeg_path = text,
+                    }
+                }
+
+                self.folder_pick = None;
+            }
+            (_, Err(TryRecvError::Empty)) => {}
+            (_, Err(TryRecvError::Disconnected)) => self.folder_pick = None,
+        }
+    }
+
+    pub(crate) fn show_settings(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut browse: Option<PickTarget> = None;
+
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::General, "Settings");
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Controls, "Controls");
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::About, "About");
+                });
+
+                ui.separator();
+
+                match self.settings_tab {
+                    SettingsTab::General => {
+                        ui.strong("Background");
+
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.settings.background_style,
+                                BackgroundStyle::Solid,
+                                "Solid color",
+                            );
+                            ui.radio_value(
+                                &mut self.settings.background_style,
+                                BackgroundStyle::Checkerboard,
+                                "Checkerboard",
+                            );
+                        });
+
+                        let solid = self.settings.background_style == BackgroundStyle::Solid;
+
+                        ui.add_enabled_ui(solid, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Hex color:");
+
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings.background_hex)
+                                        .desired_width(80.0)
+                                        .char_limit(7)
+                                        .hint_text("#000000"),
+                                );
+
+                                let parsed = parse_hex_color(&self.settings.background_hex);
+                                let (swatch, _) =
+                                    ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+
+                                ui.painter().rect_filled(
+                                    swatch,
+                                    3.0,
+                                    parsed.unwrap_or(egui::Color32::DARK_GRAY),
+                                );
+
+                                if parsed.is_none() {
+                                    ui.colored_label(egui::Color32::LIGHT_RED, "Invalid");
+                                }
+
+                                if ui.button("Reset").clicked() {
+                                    self.settings.background_hex = "#000000".to_owned();
+                                }
+                            });
+                        });
+
+                        ui.add_space(8.0);
+                        ui.strong("Images");
+                        ui.checkbox(
+                            &mut self.settings.smooth_downscaling,
+                            "Smooth large images when zoomed out",
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.settings.preload_distance, 0..=6)
+                                .text("Images preloaded each side"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.settings.cache_megabytes, 128..=4096)
+                                .text("Image cache (MB)"),
+                        );
+
+                        ui.add_space(8.0);
+                        ui.strong("Favorites folder");
+
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.favorites_dir)
+                                    .desired_width(260.0)
+                                    .hint_text("Where \"Copy to favorites\" saves"),
+                            );
+
+                            if ui.button("Browse...").clicked() {
+                                browse = Some(PickTarget::FavoritesFolder);
+                            }
+                        });
+
+                        ui.add_space(8.0);
+                        ui.strong("Open in editor");
+
+                        for (label, target) in [
+                            ("Image editor", PickTarget::ImageEditor),
+                            ("Video editor", PickTarget::VideoEditor),
+                        ] {
+                            ui.horizontal(|ui| {
+                                let field = if target == PickTarget::ImageEditor {
+                                    &mut self.settings.image_editor
+                                } else {
+                                    &mut self.settings.video_editor
+                                };
+
+                                ui.label(format!("{label}:"));
+                                ui.add(
+                                    egui::TextEdit::singleline(field)
+                                        .desired_width(240.0)
+                                        .hint_text("Path to the program (.exe)"),
+                                );
+
+                                if ui.button("Browse...").clicked() {
+                                    browse = Some(target);
+                                }
+                            });
+                        }
+
+                        ui.add_space(8.0);
+                        ui.strong("Convert");
+
+                        ui.horizontal(|ui| {
+                            ui.label("ffmpeg:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.ffmpeg_path)
+                                    .desired_width(240.0)
+                                    .hint_text("empty = PATH or next to yuva.exe"),
+                            );
+
+                            if ui.button("Browse...").clicked() {
+                                browse = Some(PickTarget::Ffmpeg);
+                            }
+                        });
+                        ui.small("Only needed for video and animation conversions.");
+
+                        ui.add_space(8.0);
+                        ui.strong("Navigation");
+
+                        ui.checkbox(
+                            &mut self.settings.wrap_around,
+                            "Wrap around at the first and last image",
+                        );
+
+                        if video::ENABLED {
+                            ui.add_space(8.0);
+                            ui.strong("Video");
+                            ui.checkbox(&mut self.settings.video_loop, "Loop videos");
+                            ui.checkbox(
+                                &mut self.settings.video_click_to_pause,
+                                "Click a video to play / pause",
+                            );
+                            ui.checkbox(
+                                &mut self.settings.video_hwdec,
+                                "Hardware decoding (GPU)",
+                            );
+
+                            ui.horizontal(|ui| {
+                                ui.label("Extra mpv options:");
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.settings.video_extra_options,
+                                    )
+                                    .desired_width(280.0)
+                                    .hint_text("e.g. audio-buffer=0.05 hr-seek=no"),
+                                );
+                            });
+                            ui.small("Applied the next time a video opens.");
+                            ui.checkbox(&mut self.settings.video_muted, "Start muted");
+                            ui.add(
+                                egui::Slider::new(&mut self.settings.video_volume, 0.0..=100.0)
+                                    .text("Volume"),
+                            );
+                        }
+                    }
+                    SettingsTab::Controls => {
+                        egui::Grid::new("controls-grid")
+                            .num_columns(2)
+                            .striped(true)
+                            .spacing([24.0, 6.0])
+                            .show(ui, |ui| {
+                                let extra: &[(&str, &str)] =
+                                    if video::ENABLED { VIDEO_CONTROLS } else { &[] };
+
+                                for (keys, action) in CONTROLS.iter().chain(extra.iter()) {
+                                    ui.strong(*keys);
+                                    ui.label(*action);
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                    SettingsTab::About => {
+                        ui.heading(format!("Yuva version {VERSION}"));
+                    }
+                }
+            });
+
+        if let Some(target) = browse {
+            self.pick_path(ctx, target);
+        }
+
+        if !open {
+            self.settings_open = false;
+        }
+    }
+
+    /// Keys while the settings window is open (the rest of the app is paused).
+    pub(crate) fn handle_settings_keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.settings_open = false;
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            self.settings_tab = SettingsTab::Controls;
+        }
+
+        // Typing in a text field must not trigger shortcuts.
+        if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::S)) {
+            self.settings_open = false;
+        }
+    }
+}

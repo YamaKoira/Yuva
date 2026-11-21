@@ -1,0 +1,462 @@
+//! Opening files, moving between images, scanning the folder and loading.
+
+#[allow(unused_imports)]
+use super::*;
+
+impl Yuva {
+    /// Open an image from outside the current list (startup / drag-and-drop).
+    pub(crate) fn open_path(&mut self, ctx: &egui::Context, path: &Path) {
+        let resolved = match path.canonicalize() {
+            Ok(resolved) => normalize_path(resolved),
+            Err(error) => {
+                tracing::error!(
+                    path = %path.display(),
+                    error = %error,
+                    "Could not resolve image path"
+                );
+                self.load_error = Some(format!("Could not open {}", file_name(path)));
+                self.set_notice("Could not open image", NOTICE_ERROR);
+                ctx.request_repaint();
+                return;
+            }
+        };
+
+        // List the folder in the background while the image itself is decoded.
+        let scan_path = resolved.clone();
+        let (scan_tx, scan_rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let _ = scan_tx.send(directory_images(&scan_path));
+        });
+
+        self.open_scan = Some((resolved.clone(), scan_rx));
+
+        self.video_resume = None;
+        self.loader.bump_epoch();
+        // Re-read from disk in case the file changed since it was cached.
+        self.loader.forget(&resolved);
+
+        self.wanted = Some(Wanted {
+            path: resolved.clone(),
+            index: None,
+            direction: 1,
+            skips_left: 0,
+            notice: None,
+            started: Instant::now(),
+        });
+
+        // Videos go to mpv, everything else to the image decoder.
+        if video::is_video_path(&resolved) {
+            self.start_video_wanted(ctx, &resolved);
+        } else {
+            self.loader.request(&resolved);
+        }
+
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn go_to(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        direction: isize,
+        notice: Option<&'static str>,
+    ) {
+        let Some(path) = self.files.get(index).cloned() else {
+            return;
+        };
+
+        self.notice = None;
+        self.video_resume = None;
+        self.loader.bump_epoch();
+
+        self.wanted = Some(Wanted {
+            path,
+            index: Some(index),
+            direction,
+            skips_left: self.files.len(),
+            notice,
+            started: Instant::now(),
+        });
+
+        self.request_wanted(ctx);
+    }
+
+    pub(crate) fn request_wanted(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.wanted.as_ref().map(|wanted| wanted.path.clone()) else {
+            return;
+        };
+
+        if video::is_video_path(&path) {
+            self.start_video_wanted(ctx, &path);
+            return;
+        }
+
+        match self.loader.get(&path) {
+            Some(image) => self.show_wanted(ctx, image),
+            None => {
+                self.loader.request(&path);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Index navigation is relative to where the user is *heading*, so
+    /// tapping Right three times quickly lands three images ahead.
+    pub(crate) fn pending_index(&self) -> usize {
+        self.wanted
+            .as_ref()
+            .and_then(|wanted| wanted.index)
+            .unwrap_or(self.current_file)
+            .min(self.files.len().saturating_sub(1))
+    }
+
+    pub(crate) fn navigate(&mut self, ctx: &egui::Context, direction: isize) {
+        if self.files.len() < 2 {
+            tracing::debug!("Navigation ignored: fewer than two images");
+            return;
+        }
+
+        let count = self.files.len();
+        let base = self.pending_index();
+        let target = (base as isize + direction).rem_euclid(count as isize) as usize;
+
+        let wrapped = (direction < 0 && base == 0) || (direction > 0 && base == count - 1);
+
+        if wrapped && !self.settings.wrap_around {
+            // Stop at the ends instead of wrapping around.
+            let text = if direction < 0 {
+                "First image"
+            } else {
+                "Last image"
+            };
+            self.set_notice(text, NOTICE_SHORT);
+            ctx.request_repaint();
+            return;
+        }
+
+        let notice = if wrapped {
+            Some(if direction < 0 {
+                "Last image"
+            } else {
+                "First image"
+            })
+        } else {
+            None
+        };
+
+        self.go_to(ctx, target, direction, notice);
+    }
+
+    pub(crate) fn jump_to_edge(&mut self, ctx: &egui::Context, last: bool) {
+        let count = self.files.len();
+        if count < 2 {
+            return;
+        }
+
+        let target = if last { count - 1 } else { 0 };
+        if target == self.pending_index() {
+            return;
+        }
+
+        self.go_to(ctx, target, if last { -1 } else { 1 }, None);
+    }
+
+    pub(crate) fn poll_loader(&mut self, ctx: &egui::Context) {
+        for result in self.loader.poll() {
+            let is_wanted = self
+                .wanted
+                .as_ref()
+                .is_some_and(|wanted| wanted.path == result.path);
+
+            match result.outcome {
+                LoadOutcome::Loaded(image) => {
+                    if is_wanted {
+                        self.show_wanted(ctx, image);
+                    }
+                }
+                LoadOutcome::Cancelled => {
+                    if is_wanted {
+                        self.loader.request(&result.path);
+                    }
+                }
+                LoadOutcome::Failed(error) => {
+                    tracing::error!(
+                        path = %result.path.display(),
+                        error = %error,
+                        "Could not decode image"
+                    );
+
+                    if is_wanted {
+                        self.wanted_failed(ctx);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn wanted_failed(&mut self, ctx: &egui::Context) {
+        let Some(mut wanted) = self.wanted.take() else {
+            return;
+        };
+
+        match wanted.index {
+            Some(index) if wanted.skips_left > 1 && self.files.len() > 1 => {
+                // Skip unreadable images in the direction of travel.
+                let count = self.files.len() as isize;
+                let next = (index as isize + wanted.direction).rem_euclid(count) as usize;
+
+                wanted.index = Some(next);
+                wanted.path = self.files[next].clone();
+                wanted.skips_left -= 1;
+
+                self.wanted = Some(wanted);
+                self.request_wanted(ctx);
+            }
+            _ => {
+                if wanted.index.is_none() {
+                    self.load_error =
+                        Some(format!("Could not open {}", file_name(&wanted.path)));
+                }
+
+                self.set_notice("Could not open image", NOTICE_ERROR);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(crate) fn show_wanted(&mut self, ctx: &egui::Context, image: Arc<DecodedImage>) {
+        let Some(wanted) = self.wanted.take() else {
+            return;
+        };
+
+        self.stop_video();
+
+        let first = Arc::clone(&image.frames[0].image);
+
+        match &mut self.texture {
+            Some(texture) => texture.set(first, texture_options(self.settings.smooth_downscaling)),
+            None => {
+                self.texture = Some(ctx.load_texture(
+                    "yuva-image",
+                    first,
+                    texture_options(self.settings.smooth_downscaling),
+                ));
+            }
+        }
+
+        match wanted.index {
+            Some(index) => self.current_file = index,
+            None => {
+                let mut files = self.take_open_scan(&wanted.path);
+
+                if !files.contains(&wanted.path) {
+                    files.push(wanted.path.clone());
+                    sort_files(&mut files);
+                }
+
+                self.current_file = files
+                    .iter()
+                    .position(|file| file == &wanted.path)
+                    .unwrap_or(0);
+                self.files = files;
+            }
+        }
+
+        let frame_count = image.frames.len();
+
+        self.title_path = Some(wanted.path.clone());
+
+        self.current = Some(image);
+        self.current_frame = 0;
+        self.last_frame = Instant::now();
+        self.zoom_scale = None;
+        self.fill = false;
+        self.pan_offset = Vec2::ZERO;
+        self.load_error = None;
+        self.notice = wanted
+            .notice
+            .map(|text| (text.to_owned(), Instant::now() + NOTICE_SHORT));
+
+        tracing::info!(
+            path = %wanted.path.display(),
+            index = self.current_file + 1,
+            total = self.files.len(),
+            frame_count,
+            "Showing image"
+        );
+
+        self.prefetch_neighbours(wanted.direction);
+        ctx.request_repaint();
+    }
+
+    /// Decode the next and previous images in the background so stepping
+    /// through a folder is instant. The direction of travel goes first.
+    pub(crate) fn prefetch_neighbours(&mut self, direction: isize) {
+        let count = self.files.len();
+        let distance = self.settings.preload_distance as usize;
+
+        if count < 2 || distance == 0 {
+            return;
+        }
+
+        // Nearest first, the direction of travel before the other side.
+        let mut order: Vec<usize> = Vec::new();
+
+        for step in 1..=distance {
+            let forward = (self.current_file + step) % count;
+            let backward = (self.current_file + count - (step % count)) % count;
+
+            let pair = if direction >= 0 {
+                [forward, backward]
+            } else {
+                [backward, forward]
+            };
+
+            for index in pair {
+                if index != self.current_file && !order.contains(&index) {
+                    order.push(index);
+                }
+            }
+        }
+
+        for index in order {
+            if !video::is_video_path(&self.files[index]) {
+                let path = self.files[index].clone();
+                self.loader.request(&path);
+            }
+        }
+    }
+
+    pub(crate) fn clear_viewer(&mut self) {
+        self.stop_video();
+        self.video_resume = None;
+        self.texture = None;
+        self.current = None;
+        self.wanted = None;
+        self.files.clear();
+        self.current_frame = 0;
+        self.current_file = 0;
+        self.zoom_scale = None;
+        self.fill = false;
+        self.pan_offset = Vec2::ZERO;
+        self.notice = None;
+    }
+
+    // ----- favorites, settings ------------------------------------------------
+
+    pub(crate) fn take_open_scan(&mut self, path: &Path) -> Vec<PathBuf> {
+        match self.open_scan.take() {
+            Some((scanned, rx)) if scanned == path => rx
+                .recv()
+                .unwrap_or_else(|_| directory_images(path)),
+            _ => directory_images(path),
+        }
+    }
+
+    /// Rescan the current folder in the background. Called by the Refresh
+    /// button, F5, and when the window regains focus (e.g. after changing files
+    /// in Explorer).
+    pub(crate) fn refresh_files(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.wanted.is_some() || self.scan_task.is_some() {
+            return;
+        }
+
+        let Some(current) = self.files.get(self.current_file).cloned() else {
+            return;
+        };
+
+        self.last_refresh = Instant::now();
+
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let _ = tx.send(directory_images(&current));
+            thread_ctx.request_repaint();
+        });
+
+        self.scan_task = Some(ScanTask { rx, manual });
+    }
+
+    pub(crate) fn poll_scan(&mut self, ctx: &egui::Context) {
+        let Some(attempt) = self.scan_task.as_ref().map(|task| task.rx.try_recv()) else {
+            return;
+        };
+
+        let files = match attempt {
+            Ok(files) => files,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.scan_task = None;
+                return;
+            }
+        };
+
+        let Some(task) = self.scan_task.take() else {
+            return;
+        };
+
+        self.apply_scan(ctx, files, task.manual);
+    }
+
+    pub(crate) fn apply_scan(&mut self, ctx: &egui::Context, mut files: Vec<PathBuf>, manual: bool) {
+        // You may have moved on while the scan ran; leave that alone.
+        if self.wanted.is_some() {
+            return;
+        }
+
+        let Some(current) = self.files.get(self.current_file).cloned() else {
+            return;
+        };
+
+        let current_exists = current.exists();
+
+        if current_exists && !files.contains(&current) {
+            files.push(current.clone());
+            sort_files(&mut files);
+        }
+
+        if files == self.files {
+            if manual {
+                self.set_notice("Folder is up to date", NOTICE_SHORT);
+                ctx.request_repaint();
+            }
+            return;
+        }
+
+        let old_count = self.files.len();
+
+        if current_exists {
+            self.current_file = files
+                .iter()
+                .position(|file| file == &current)
+                .unwrap_or(0);
+            self.files = files;
+        } else {
+            // The image on screen was removed outside Yuva: show a neighbour.
+            let target = self.current_file.min(files.len().saturating_sub(1));
+            self.files = files;
+
+            if self.files.is_empty() {
+                self.clear_viewer();
+                self.title_path = None;
+                ctx.request_repaint();
+                return;
+            }
+
+            self.go_to(ctx, target, 1, None);
+        }
+
+        if manual || self.files.len() != old_count {
+            self.set_notice(
+                format!("Folder updated: {} images", self.files.len()),
+                NOTICE_SHORT,
+            );
+        }
+
+        ctx.request_repaint();
+    }
+
+    // ----- rename, editors -----------------------------------------------------
+}

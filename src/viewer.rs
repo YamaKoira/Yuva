@@ -1,0 +1,632 @@
+//! The main picture area: title, textures, animation and the empty state.
+
+#[allow(unused_imports)]
+use super::*;
+
+impl Yuva {
+    /// Keeps the window title in step with the image on screen and its place
+    /// in the folder ("Yuva - 3 / 120 - name"). Cheap: only sends on change.
+    pub(crate) fn sync_title(&mut self, ctx: &egui::Context) {
+        let position = match self.title_path.as_deref() {
+            Some(path) if self.files.len() > 1 => {
+                let index = if self
+                    .files
+                    .get(self.current_file)
+                    .is_some_and(|file| file == path)
+                {
+                    Some(self.current_file)
+                } else {
+                    self.files.iter().position(|file| file == path)
+                };
+
+                index.map(|index| (index + 1, self.files.len()))
+            }
+            _ => None,
+        };
+
+        let title = window_title(self.title_path.as_deref(), position);
+
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+    }
+
+    // ----- convert, refresh -------------------------------------------------------
+
+    pub(crate) fn display_texture(&self) -> Option<(egui::TextureId, Vec2)> {
+        if self.video_active {
+            if let Some(found) = self.video.as_ref().and_then(|video| video.texture()) {
+                return Some(found);
+            }
+        }
+
+        self.texture
+            .as_ref()
+            .map(|texture| (texture.id(), texture.size_vec2()))
+    }
+
+    pub(crate) fn has_media(&self) -> bool {
+        self.display_texture().is_some()
+    }
+
+    pub(crate) fn advance_animation(&mut self, ctx: &egui::Context) {
+        let Some(current) = self.current.as_ref().map(Arc::clone) else {
+            return;
+        };
+
+        let frames = &current.frames;
+        if frames.len() < 2 {
+            return;
+        }
+
+        self.current_frame = self.current_frame.min(frames.len() - 1);
+
+        let mut changed = false;
+
+        while self.last_frame.elapsed() >= frames[self.current_frame].delay {
+            self.last_frame += frames[self.current_frame].delay;
+            self.current_frame = (self.current_frame + 1) % frames.len();
+            changed = true;
+        }
+
+        if changed {
+            if let Some(texture) = &mut self.texture {
+                texture.set(
+                    Arc::clone(&frames[self.current_frame].image),
+                    texture_options(self.settings.smooth_downscaling),
+                );
+            }
+        }
+
+        let remaining = frames[self.current_frame]
+            .delay
+            .saturating_sub(self.last_frame.elapsed());
+
+        ctx.request_repaint_after(remaining);
+    }
+
+    pub(crate) fn show_empty_state(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let rect = ui.max_rect();
+        let painter = ui.painter();
+
+        painter.rect_filled(rect, 0.0, egui::Color32::from_gray(24));
+
+        let hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
+
+        let subtitle = if self.wanted.is_some() {
+            "Loading...".to_owned()
+        } else if let Some(error) = &self.load_error {
+            error.clone()
+        } else if hovering_file {
+            "Drop image to open".to_owned()
+        } else {
+            "Drag an image to this window".to_owned()
+        };
+
+        painter.text(
+            Pos2::new(rect.center().x, rect.center().y - 32.0),
+            Align2::CENTER_CENTER,
+            format!("Yuva - {VERSION}"),
+            FontId::proportional(30.0),
+            egui::Color32::WHITE,
+        );
+
+        painter.text(
+            Pos2::new(rect.center().x, rect.center().y + 20.0),
+            Align2::CENTER_CENTER,
+            subtitle,
+            FontId::proportional(18.0),
+            egui::Color32::from_gray(190),
+        );
+
+        // No repaint request here: egui repaints on input events by itself,
+        // so an idle empty window no longer burns a CPU core.
+    }
+
+    pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // A dialog or the settings window is open: pause image interaction.
+        let modal = self.confirm_delete.is_some()
+            || self.settings_open
+            || self.properties.is_some()
+            || self.rename.is_some();
+        let rect = ui.max_rect();
+
+        let Some((texture_id, image_size)) = self.display_texture() else {
+            return;
+        };
+
+        let fit_scale =
+            (rect.width() / image_size.x).min(rect.height() / image_size.y);
+
+        if !fit_scale.is_finite() || fit_scale <= 0.0 {
+            // Minimised or zero-sized window.
+            ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+            return;
+        }
+
+        // Real button events mean egui's pointer state is trustworthy again.
+        if self.ignore_stale_primary
+            && ctx.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Primary,
+                            ..
+                        }
+                    )
+                })
+            })
+        {
+            self.ignore_stale_primary = false;
+        }
+
+        let cover_scale = (rect.width() / image_size.x).max(rect.height() / image_size.y);
+
+        // Fit button / F: toggle between normal and filling the whole window.
+        if std::mem::take(&mut self.fill_requested) {
+            self.fill = !self.fill;
+            self.zoom_scale = None;
+            self.pan_offset = Vec2::ZERO;
+        }
+
+        let current_scale = if self.fill {
+            cover_scale
+        } else {
+            self.zoom_scale.unwrap_or(fit_scale).max(fit_scale)
+        };
+        let fully_zoomed_out = current_scale <= fit_scale * FIT_TOLERANCE;
+
+        let sense = if modal {
+            egui::Sense::hover()
+        } else {
+            egui::Sense::click_and_drag()
+        };
+
+        let response = ui.interact(rect, ui.id().with("image-area"), sense);
+
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            tracing::debug!(
+                window_focused = ctx.input(|i| i.focused),
+                fully_zoomed_out,
+                ignore_stale_primary = self.ignore_stale_primary,
+                modal,
+                "Primary drag started on image"
+            );
+        }
+
+        // Click a video to play / pause it.
+        if !modal
+            && self.video_active
+            && self.settings.video_click_to_pause
+            && response.clicked_by(egui::PointerButton::Primary)
+        {
+            if let Some(video) = &self.video {
+                video.toggle_pause();
+            }
+        }
+
+        let media_kind = self.media_kind();
+        let source_extension = self
+            .files
+            .get(self.current_file)
+            .and_then(|path| path.extension())
+            .map(|extension| normalise_extension(&extension.to_string_lossy()))
+            .unwrap_or_default();
+
+        // Context menu.
+        let mut action: Option<MenuAction> = None;
+
+        if !modal {
+            response.context_menu(|ui| {
+                if ui.button("Rotate right (R)").clicked() {
+                    action = Some(MenuAction::RotateRight);
+                    ui.close();
+                }
+
+                if ui.button("Rotate left (Shift+R)").clicked() {
+                    action = Some(MenuAction::RotateLeft);
+                    ui.close();
+                }
+
+                ui.separator();
+
+                if ui.button("Copy to favorites (Insert)").clicked() {
+                    action = Some(MenuAction::Favorite);
+                    ui.close();
+                }
+
+                if ui.button("Rename (F2)").clicked() {
+                    action = Some(MenuAction::Rename);
+                    ui.close();
+                }
+
+                // Videos open in the video editor; images (animated ones too)
+                // in the image editor.
+                if ui.button("Open in editor").clicked() {
+                    action = Some(if media_kind == MediaKind::Video {
+                        MenuAction::EditVideo
+                    } else {
+                        MenuAction::EditImage
+                    });
+                    ui.close();
+                }
+
+                ui.menu_button("File operation", |ui| {
+                    ui.menu_button("Convert to", |ui| {
+                        for &(extension, label) in convert_targets(media_kind) {
+                            if extension == source_extension {
+                                continue;
+                            }
+
+                            if ui.button(label).clicked() {
+                                action = Some(MenuAction::Convert(extension));
+                                ui.close();
+                            }
+                        }
+                    });
+
+                    ui.separator();
+
+                    if ui.button("Delete").clicked() {
+                        action = Some(MenuAction::Delete);
+                        ui.close();
+                    }
+
+                    if ui.button("Move to Trash").clicked() {
+                        action = Some(MenuAction::Trash);
+                        ui.close();
+                    }
+                });
+
+                ui.separator();
+
+                if ui.button("Properties (Alt+Enter)").clicked() {
+                    action = Some(MenuAction::Properties);
+                    ui.close();
+                }
+
+                if ui.button("Settings (S)").clicked() {
+                    action = Some(MenuAction::Settings);
+                    ui.close();
+                }
+
+                if ui.button("Open in new instance").clicked() {
+                    action = Some(MenuAction::NewInstance);
+                    ui.close();
+                }
+            });
+        }
+
+        match action {
+            Some(MenuAction::Convert(extension)) => self.request_convert(&ctx, extension),
+            Some(MenuAction::Rename) => self.open_rename(),
+            Some(MenuAction::EditImage) => self.open_in_editor(&ctx, false),
+            Some(MenuAction::EditVideo) => self.open_in_editor(&ctx, true),
+            Some(MenuAction::Properties) => self.open_properties(),
+            Some(MenuAction::Favorite) => self.request_favorite(&ctx),
+            Some(MenuAction::Settings) => self.open_settings(SettingsTab::General),
+            Some(MenuAction::RotateRight) => self.request_rotate(&ctx, true),
+            Some(MenuAction::RotateLeft) => self.request_rotate(&ctx, false),
+            Some(MenuAction::Delete) => self.request_delete(&ctx, true),
+            Some(MenuAction::Trash) => self.request_delete(&ctx, false),
+            Some(MenuAction::NewInstance) => self.open_in_new_instance(),
+            None => {}
+        }
+
+        // Drag out to Explorer: hold Ctrl when the drag starts to copy.
+        if !modal
+            && fully_zoomed_out
+            && !self.ignore_stale_primary
+            && response.drag_started_by(egui::PointerButton::Primary)
+        {
+            let mode = if ctx.input(|i| i.modifiers.ctrl) {
+                drag::DragMode::Copy
+            } else {
+                drag::DragMode::Move
+            };
+
+            self.start_native_drag(&ctx, frame, mode, rect.center());
+        }
+
+        // The last image may just have been deleted.
+        if !self.has_media() {
+            ctx.request_repaint();
+            return;
+        }
+
+        let (scroll_delta, pointer) =
+            ctx.input(|i| (i.smooth_scroll_delta.y, i.pointer.hover_pos()));
+
+        // Pan with the left button while zoomed in.
+        if !modal
+            && !fully_zoomed_out
+            && !self.ignore_stale_primary
+            && response.dragged_by(egui::PointerButton::Primary)
+        {
+            self.pan_offset += response.drag_delta();
+        }
+
+        // Zoom around the cursor.
+        if !modal && scroll_delta != 0.0 {
+            if let Some(pointer) = pointer.filter(|p| rect.contains(*p)) {
+                let old_size = image_size * current_scale;
+                let old_min = rect.center() - old_size / 2.0 + self.pan_offset;
+
+                let image_point = (pointer - old_min) / current_scale;
+                let zoom_factor = 1.1_f32.powf(scroll_delta / 100.0);
+
+                let new_scale =
+                    (current_scale * zoom_factor).clamp(fit_scale, fit_scale * MAX_ZOOM);
+
+                let new_size = image_size * new_scale;
+                let new_min = pointer - image_point * new_scale;
+
+                self.pan_offset = new_min - (rect.center() - new_size / 2.0);
+                self.zoom_scale = Some(new_scale);
+                self.fill = false;
+
+                tracing::debug!(zoom = new_scale / fit_scale, "Image zoom changed");
+            }
+        }
+
+        let scale = if self.fill {
+            cover_scale
+        } else {
+            self.zoom_scale.unwrap_or(fit_scale).max(fit_scale)
+        };
+        let display_size = image_size * scale;
+
+        let max_pan_x = ((display_size.x - rect.width()) / 2.0).max(0.0);
+        let max_pan_y = ((display_size.y - rect.height()) / 2.0).max(0.0);
+
+        self.pan_offset.x = self.pan_offset.x.clamp(-max_pan_x, max_pan_x);
+        self.pan_offset.y = self.pan_offset.y.clamp(-max_pan_y, max_pan_y);
+
+        let image_rect =
+            Rect::from_center_size(rect.center() + self.pan_offset, display_size);
+
+        let painter = ui.painter();
+
+        paint_background(painter, rect, &self.settings);
+
+        painter.image(
+            texture_id,
+            image_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+
+        // Top-left status pill: notice > rotating > converting > loading.
+        if let Some(expires_at) = self.notice.as_ref().map(|(_, at)| *at) {
+            let now = Instant::now();
+
+            if now >= expires_at {
+                self.notice = None;
+            } else {
+                ctx.request_repaint_after(expires_at - now);
+            }
+        }
+
+        let loading_visible = match &self.wanted {
+            Some(wanted) => {
+                let elapsed = wanted.started.elapsed();
+
+                if elapsed < LOADING_INDICATOR_DELAY {
+                    ctx.request_repaint_after(LOADING_INDICATOR_DELAY - elapsed);
+                    false
+                } else {
+                    true
+                }
+            }
+            None => false,
+        };
+
+        let rotating_visible = match &self.rotation {
+            Some(job) => {
+                let elapsed = job.started.elapsed();
+
+                if elapsed < LOADING_INDICATOR_DELAY {
+                    ctx.request_repaint_after(LOADING_INDICATOR_DELAY - elapsed);
+                    false
+                } else {
+                    true
+                }
+            }
+            None => false,
+        };
+
+        self.show_video_controls(ui, rect, pointer);
+
+        // Top-left corner: status pill plus the Fit, Refresh and previous /
+        // next buttons, shown while hovering it. Everything you need for
+        // browsing sits in one spot, so the mouse never has to cross the window.
+        let label = if let Some((text, _)) = &self.notice {
+            Some(text.clone())
+        } else if rotating_visible {
+            Some("Rotating...".to_owned())
+        } else if let Some(task) = &self.convert_task {
+            Some(task.label.clone())
+        } else if loading_visible {
+            Some("Loading...".to_owned())
+        } else {
+            None
+        };
+
+        // The button row never moves. Status messages ("Loading...", "First
+        // image", ...) appear underneath it, so a message popping up can't shift
+        // the buttons while you are clicking through a folder.
+        let next_x = rect.min.x + 12.0;
+        let row_height = measure_pill(painter, Pos2::ZERO, "Fit").height();
+        let mut below_y = rect.min.y + 12.0 + row_height + 8.0;
+
+        if let Some(text) = label {
+            let pill = paint_pill(
+                painter,
+                Pos2::new(next_x, below_y),
+                &text,
+                egui::Color32::from_gray(64),
+            );
+            below_y = pill.bottom() + 8.0;
+        }
+
+        let zone = Rect::from_min_size(rect.min, Vec2::new(300.0, 56.0));
+        let zone_hovered = !modal && pointer.is_some_and(|p| zone.contains(p));
+
+        // Progress panel for long conversions, under the status message.
+        if let Some(task) = &self.convert_task {
+            if let Some(progress) = &task.progress {
+                let value = progress.load(Ordering::Relaxed);
+                let known = value != PROGRESS_UNKNOWN;
+
+                ctx.request_repaint_after(Duration::from_millis(if known { 150 } else { 33 }));
+
+                let panel = Rect::from_min_size(
+                    Pos2::new(next_x, below_y),
+                    Vec2::new(230.0, 26.0),
+                );
+                painter.rect_filled(panel, 5.0, egui::Color32::from_gray(64));
+
+                let track = Rect::from_min_max(
+                    Pos2::new(panel.left() + 10.0, panel.center().y - 3.0),
+                    Pos2::new(panel.right() - 56.0, panel.center().y + 3.0),
+                );
+                painter.rect_filled(track, 3.0, egui::Color32::from_gray(30));
+
+                let accent = egui::Color32::from_rgb(110, 160, 230);
+
+                if known {
+                    let fraction = value.min(1000) as f32 / 1000.0;
+                    let filled = Rect::from_min_size(
+                        track.min,
+                        Vec2::new(track.width() * fraction, track.height()),
+                    );
+                    painter.rect_filled(filled, 3.0, accent);
+                } else {
+                    // No percentage known: a block sliding back and forth.
+                    let phase = (task.started.elapsed().as_secs_f32() * 0.8) % 2.0;
+                    let phase = if phase > 1.0 { 2.0 - phase } else { phase };
+                    let segment = track.width() * 0.3;
+                    let x = track.left() + (track.width() - segment) * phase;
+                    let block = Rect::from_min_size(
+                        Pos2::new(x, track.top()),
+                        Vec2::new(segment, track.height()),
+                    );
+                    painter.rect_filled(block, 3.0, accent);
+                }
+
+                let text = if known {
+                    format!("{}%", value.min(1000) / 10)
+                } else {
+                    format!("{}s", task.started.elapsed().as_secs())
+                };
+
+                painter.text(
+                    Pos2::new(panel.right() - 10.0, panel.center().y),
+                    Align2::RIGHT_CENTER,
+                    text,
+                    FontId::proportional(14.0),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
+
+        if zone_hovered {
+            let fit_rect = measure_pill(painter, Pos2::new(next_x, rect.min.y + 12.0), "Fit");
+            let fit_response =
+                ui.interact(fit_rect, ui.id().with("fit-button"), egui::Sense::click());
+
+            let fill = if fit_response.hovered() {
+                egui::Color32::from_gray(100)
+            } else {
+                egui::Color32::from_gray(64)
+            };
+
+            paint_pill(painter, fit_rect.min, "Fit", fill);
+
+            if fit_response.clicked() {
+                self.fill_requested = true;
+                ctx.request_repaint();
+            }
+
+            let refresh_rect = measure_pill(
+                painter,
+                Pos2::new(fit_rect.right() + 8.0, rect.min.y + 12.0),
+                "Refresh",
+            );
+            let refresh_response =
+                ui.interact(refresh_rect, ui.id().with("refresh-button"), egui::Sense::click());
+
+            let refresh_fill = if refresh_response.hovered() {
+                egui::Color32::from_gray(100)
+            } else {
+                egui::Color32::from_gray(64)
+            };
+
+            paint_pill(painter, refresh_rect.min, "Refresh", refresh_fill);
+
+            if refresh_response.clicked() {
+                self.refresh_requested = true;
+                ctx.request_repaint();
+            }
+
+            // Previous / next, right beside Fit and Refresh (only with several
+            // images). The arrow keys keep working as before.
+            if self.files.len() > 1 {
+                let side = fit_rect.height();
+                let top = rect.min.y + 12.0;
+
+                let previous_rect = Rect::from_min_size(
+                    Pos2::new(refresh_rect.right() + 8.0, top),
+                    Vec2::splat(side),
+                );
+                let next_rect = Rect::from_min_size(
+                    Pos2::new(previous_rect.right() + 4.0, top),
+                    Vec2::splat(side),
+                );
+
+                let previous_response = ui.interact(
+                    previous_rect,
+                    ui.id().with("previous-image"),
+                    egui::Sense::click(),
+                );
+                let next_response = ui.interact(
+                    next_rect,
+                    ui.id().with("next-image"),
+                    egui::Sense::click(),
+                );
+
+                let button_fill = |hovered: bool| if hovered { 100 } else { 64 };
+
+                paint_arrow(
+                    painter,
+                    previous_rect,
+                    self.arrow_left.as_ref().map(|texture| texture.id()),
+                    -1.0,
+                    button_fill(previous_response.hovered()),
+                );
+                paint_arrow(
+                    painter,
+                    next_rect,
+                    self.arrow_right.as_ref().map(|texture| texture.id()),
+                    1.0,
+                    button_fill(next_response.hovered()),
+                );
+
+                if previous_response.clicked() {
+                    self.navigate(&ctx, -1);
+                } else if next_response.clicked() {
+                    self.navigate(&ctx, 1);
+                }
+            }
+        }
+
+        if self.confirm_delete.is_some() {
+            painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+        }
+    }
+}
