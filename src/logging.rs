@@ -24,6 +24,8 @@ pub(crate) fn init_logging(
         return None;
     }
 
+    prune_old_logs(&log_dir);
+
     // Files are named yuva.2026-11-21.log, so they end in .log and open with
     // whatever app is set as the default for .log files.
     let file_appender = match tracing_appender::rolling::RollingFileAppender::builder()
@@ -243,3 +245,38 @@ pub(crate) fn spawn_window_watcher() {}
 
 #[cfg(not(windows))]
 pub(crate) fn log_window_state(_frame: &eframe::Frame) {}
+
+/// Delete log files older than two weeks, so the folder doesn't grow forever.
+pub(crate) fn prune_old_logs(directory: &Path) {
+    let limit = Duration::from_secs(14 * 24 * 60 * 60);
+
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+
+        let is_log = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.starts_with("yuva") && (name.ends_with(".log") || name.contains(".log."))
+            });
+
+        if !is_log {
+            continue;
+        }
+
+        let too_old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > limit);
+
+        if too_old {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}

@@ -988,7 +988,9 @@ mod real {
                     _ => 0.0,
                 };
 
-                let wait = Duration::from_secs_f64(remaining.min(0.5)) + Duration::from_millis(15);
+                // A few milliseconds after the end is due; the end-of-file
+                // notice from mpv wakes us as well, whichever comes first.
+                let wait = Duration::from_secs_f64(remaining.min(0.5)) + Duration::from_millis(3);
                 self.ctx.request_repaint_after(wait);
             }
 

@@ -564,6 +564,8 @@ fn main() -> eframe::Result {
     // Keep the guard alive for the entire application lifetime.
     let _log_guard = init_logging(debug);
 
+    raise_timer_resolution();
+
     if debug {
         spawn_window_watcher();
     }

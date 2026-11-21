@@ -50,3 +50,27 @@ pub(crate) fn release_stuck_left_button(frame: &eframe::Frame, inside_pos: Pos2,
 
 #[cfg(not(windows))]
 pub(crate) fn release_stuck_left_button(_frame: &eframe::Frame, _inside_pos: Pos2, _pixels_per_point: f32) {}
+
+// ---------------------------------------------------------------------------
+// Windows: finer timer resolution
+// ---------------------------------------------------------------------------
+
+/// Windows normally wakes sleeping threads only about every 15.6 ms, so a timed
+/// wake-up (like the one that switches the video loop) can land up to a frame
+/// late. Ask for 1 ms instead.
+#[cfg(windows)]
+pub(crate) fn raise_timer_resolution() {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(period: u32) -> u32;
+    }
+
+    // SAFETY: a plain Win32 call with a valid period.
+    let result = unsafe { timeBeginPeriod(1) };
+
+    tracing::debug!(result, "Asked Windows for a 1 ms timer resolution");
+}
+
+#[cfg(not(windows))]
+pub(crate) fn raise_timer_resolution() {}
+
