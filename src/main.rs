@@ -1995,16 +1995,6 @@ struct Yuva {
     gl_proc: Option<video::GlProc>,
     video: Option<VideoPlayer>,
     video_active: bool,
-    /// Where the window was on the previous frame, and until when it counts as
-    /// "being dragged" (see `keep_redrawing_while_window_moves`).
-    last_window_pos: Option<Pos2>,
-    window_moving_until: Option<Instant>,
-    /// For the log: frames drawn, and the longest gap between two of them,
-    /// during the current window drag.
-    move_frames: u32,
-    move_started: Option<Instant>,
-    move_last_frame: Option<Instant>,
-    move_longest_gap: Duration,
     video_init_failed: bool,
     video_scrubbing: bool,
     video_resume: Option<VideoResume>,
@@ -2087,12 +2077,6 @@ impl Yuva {
             gl_proc: cc.get_proc_address.clone(),
             video: None,
             video_active: false,
-            last_window_pos: None,
-            window_moving_until: None,
-            move_frames: 0,
-            move_started: None,
-            move_last_frame: None,
-            move_longest_gap: Duration::ZERO,
             video_init_failed: false,
             video_scrubbing: false,
             video_resume: None,
@@ -4330,75 +4314,6 @@ impl Yuva {
         }
     }
 
-    /// While a video plays, the window is normally redrawn only when mpv has a
-    /// new picture, so dragging the window around moved it at the video's frame
-    /// rate (30 fps clip = 30 updates a second). When the window position
-    /// changes, keep redrawing every frame for a moment instead; the video
-    /// texture is simply drawn again, which is cheap.
-    fn keep_redrawing_while_window_moves(&mut self, ctx: &egui::Context) {
-        let position = ctx.input(|i| i.viewport().outer_rect.map(|rect| rect.min));
-        let now = Instant::now();
-
-        if position.is_some() && position != self.last_window_pos {
-            // The very first reading is not a move.
-            if self.last_window_pos.is_some() {
-                if self.window_moving_until.is_none_or(|until| now >= until) {
-                    tracing::debug!("Window is moving: redrawing every frame");
-                }
-
-                self.window_moving_until = Some(now + Duration::from_millis(250));
-            }
-
-            self.last_window_pos = position;
-        }
-
-        let Some(until) = self.window_moving_until else {
-            return;
-        };
-
-        // Count how often the window is really drawn while it is being moved.
-        if self.move_started.is_none() {
-            self.move_started = Some(now);
-            self.move_frames = 0;
-            self.move_longest_gap = Duration::ZERO;
-            self.move_last_frame = None;
-        }
-
-        self.move_frames += 1;
-
-        if let Some(last) = self.move_last_frame {
-            self.move_longest_gap = self.move_longest_gap.max(now - last);
-        }
-
-        self.move_last_frame = Some(now);
-
-        if now >= until {
-            if let Some(started) = self.move_started.take() {
-                let seconds = (now - started).as_secs_f64().max(0.001);
-
-                tracing::debug!(
-                    frames = self.move_frames,
-                    seconds = format!("{seconds:.2}"),
-                    average_fps = format!("{:.1}", self.move_frames as f64 / seconds),
-                    longest_gap_ms = self.move_longest_gap.as_millis() as u64,
-                    playing = self.video_active
-                        && self.video.as_ref().is_some_and(|video| !video.paused()),
-                    hwdec = self.settings.video_hwdec,
-                    "Window drag finished"
-                );
-            }
-
-            self.window_moving_until = None;
-            return;
-        }
-
-        let playing = self.video_active && self.video.as_ref().is_some_and(|video| !video.paused());
-
-        if playing {
-            ctx.request_repaint();
-        }
-    }
-
     fn advance_animation(&mut self, ctx: &egui::Context) {
         let Some(current) = self.current.as_ref().map(Arc::clone) else {
             return;
@@ -5231,7 +5146,6 @@ impl Yuva {
         self.poll_folder_pick();
         self.process_pending_move(&ctx);
         self.update_video(&ctx, frame);
-        self.keep_redrawing_while_window_moves(&ctx);
 
         if self.confirm_delete.is_some() || self.rename.is_some() {
             // These dialogs handle their own keys.
