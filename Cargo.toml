@@ -1,6 +1,6 @@
 [package]
 name = "yuva"
-version = "0.6.9"
+version = "0.6.11"
 edition = "2024"
 
 [dependencies]
@@ -54,5 +54,9 @@ opt-level = 3
 
 # Vendored copy of `drag` with one change: on Windows it allows both Copy and
 # Move, so Ctrl/Shift work during the drag like in Explorer.
+#
+# Vendored copy of `libmpv2` with one change: render() no longer blocks until
+# the frame's display time, which kept the UI thread asleep during video.
 [patch.crates-io]
 drag = { path = "vendor/drag" }
+libmpv2 = { path = "vendor/libmpv2" }

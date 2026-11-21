@@ -2292,8 +2292,6 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "libmpv2"
 version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f3d44c1c29b866d44453249d1d8b2822d891fdabd08359a5b85bb6944445e70"
 dependencies = [
  "libmpv2-sys",
 ]
@@ -5414,7 +5412,7 @@ dependencies = [
 
 [[package]]
 name = "yuva"
-version = "0.6.9"
+version = "0.6.11"
 dependencies = [
  "chrono",
  "drag",
