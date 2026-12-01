@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Yuva
+GenericName=Image Viewer
+Comment=A file-first image viewer
+Exec=yuva %f
+TryExec=yuva
+Icon=yuva
+Terminal=false
+Categories=Graphics;Viewer;
+StartupWMClass=yuva
+MimeType=image/png;image/apng;image/jpeg;image/gif;image/webp;image/bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/x-tga;image/x-qoi;

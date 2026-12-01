@@ -3,18 +3,34 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Windows: %LOCALAPPDATA%\Yuva\logs. Linux: $XDG_STATE_HOME/yuva/logs, which
+/// is ~/.local/state/yuva/logs unless the variable says otherwise.
+fn log_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("Yuva").join("logs"))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let state = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+            })?;
+
+        Some(state.join("yuva").join("logs"))
+    }
+}
+
 pub(crate) fn init_logging(
     debug: bool,
 ) -> Option<tracing_appender::non_blocking::WorkerGuard> {
-    let local_app_data = match std::env::var_os("LOCALAPPDATA") {
-        Some(path) => PathBuf::from(path),
-        None => {
-            eprintln!("Yuva: LOCALAPPDATA is unavailable; logging disabled.");
-            return None;
-        }
+    let Some(log_dir) = log_directory() else {
+        eprintln!("Yuva: no place for the log files was found; logging disabled.");
+        return None;
     };
-
-    let log_dir = local_app_data.join("Yuva").join("logs");
 
     if let Err(error) = fs::create_dir_all(&log_dir) {
         eprintln!(

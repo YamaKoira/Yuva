@@ -249,9 +249,11 @@ impl Yuva {
             return Ok(());
         }
 
-        // Changing only the capitalisation points at the same file on Windows.
-        let only_case_changed = new_path.to_string_lossy().to_lowercase()
-            == state.path.to_string_lossy().to_lowercase();
+        // Changing only the capitalisation points at the same file on Windows
+        // (not on Linux, where a.png and A.png can both exist).
+        let only_case_changed = !cfg!(target_os = "linux")
+            && new_path.to_string_lossy().to_lowercase()
+                == state.path.to_string_lossy().to_lowercase();
 
         if new_path.exists() && !only_case_changed {
             return Err("A file with that name already exists".to_owned());

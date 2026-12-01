@@ -317,18 +317,22 @@ impl Yuva {
         }
 
         // Drag out to Explorer: hold Ctrl when the drag starts to copy.
-        if !modal
-            && fully_zoomed_out
-            && !self.ignore_stale_primary
-            && response.drag_started_by(egui::PointerButton::Primary)
+        // (Windows only; see start_native_drag.)
+        #[cfg(windows)]
         {
-            let mode = if ctx.input(|i| i.modifiers.ctrl) {
-                drag::DragMode::Copy
-            } else {
-                drag::DragMode::Move
-            };
+            if !modal
+                && fully_zoomed_out
+                && !self.ignore_stale_primary
+                && response.drag_started_by(egui::PointerButton::Primary)
+            {
+                let mode = if ctx.input(|i| i.modifiers.ctrl) {
+                    drag::DragMode::Copy
+                } else {
+                    drag::DragMode::Move
+                };
 
-            self.start_native_drag(&ctx, frame, mode, rect.center());
+                self.start_native_drag(&ctx, frame, mode, rect.center());
+            }
         }
 
         // The last image may just have been deleted.

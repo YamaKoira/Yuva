@@ -198,7 +198,7 @@ impl Yuva {
                                 ui.add(
                                     egui::TextEdit::singleline(field)
                                         .desired_width(240.0)
-                                        .hint_text("Path to the program (.exe)"),
+                                        .hint_text(if cfg!(windows) { "Path to the program (.exe)" } else { "Program name or path" }),
                                 );
 
                                 if ui.button("Browse...").clicked() {
@@ -215,7 +215,7 @@ impl Yuva {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.settings.ffmpeg_path)
                                     .desired_width(240.0)
-                                    .hint_text("empty = PATH or next to yuva.exe"),
+                                    .hint_text(if cfg!(windows) { "empty = PATH or next to yuva.exe" } else { "empty = PATH or next to yuva" }),
                             );
 
                             if ui.button("Browse...").clicked() {

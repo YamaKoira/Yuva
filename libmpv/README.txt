@@ -1,3 +1,12 @@
+Linux: nothing to set up in this folder
+---------------------------------------
+The rest of this file is for Windows. On Linux, install libmpv with your
+package manager and run build-video.sh in the project folder:
+    Arch:           sudo pacman -S mpv   (libmpv.so is part of this package)
+    Debian/Ubuntu:  sudo apt install libmpv-dev
+    Fedora:         sudo dnf install mpv-devel
+libmpv is linked dynamically, so there is no DLL to copy.
+
 Yuva video support - one-time setup (Windows, 64-bit)
 =====================================================
 

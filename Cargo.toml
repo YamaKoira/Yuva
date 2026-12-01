@@ -1,10 +1,9 @@
 [package]
 name = "yuva"
-version = "0.6.17"
+version = "0.6.18"
 edition = "2024"
 
 [dependencies]
-drag = "2.1"
 eframe = { version = "0.36", features = ["persistence", "glow"] }
 image = { version = "0.25", default-features = false, features = [
     "png",
@@ -28,15 +27,19 @@ rayon = "1"
 libmpv2 = { version = "6", optional = true }
 serde = { version = "1", features = ["derive"] }
 
-# Used to release the mouse button after a native drag-and-drop (see main.rs).
+# Native drag-out of files (Windows only: on Linux the crate needs a GTK
+# window, which eframe/winit doesn't have), plus what is needed to release the
+# mouse button after a native drag-and-drop (see platform.rs).
 [target.'cfg(windows)'.dependencies]
+drag = "2.1"
 raw-window-handle = "0.6"
 
 # Video playback needs libmpv; see libmpv/README.txt and build-video.bat.
 [features]
 video = ["dep:libmpv2"]
 
-[build-dependencies]
+# Embeds the icon and manifest into yuva.exe; nothing to do on Linux.
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
 [profile.release]

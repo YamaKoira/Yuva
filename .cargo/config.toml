@@ -6,3 +6,8 @@
 # older CPU, delete the two "-C" lines below.
 [target.'cfg(windows)']
 rustflags = ["-L", "native=libmpv", "-C", "target-cpu=x86-64-v3"]
+
+# Same idea on Linux. If a build ever has to run on an older CPU, delete the
+# rustflags line below.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v3"]

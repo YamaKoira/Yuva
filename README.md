@@ -1,6 +1,6 @@
 # Yuva
 
-**A file-first image viewer for Windows.**
+**A file-first image viewer for Windows and Linux.**
 
 Yuva is a lightweight desktop image viewer built around a simple idea: when you open a picture, you should still be able to work with the *file itself*. View images, move through a folder, then drag the file straight out of Yuva into Explorer or another application instead of having the image trapped inside the viewer.
 
@@ -38,6 +38,26 @@ The image decoder is built with support for:
 Yuva also reads EXIF orientation so supported photos display in the expected orientation.
 
 ## Getting started
+
+### Linux build
+
+Tested target is Arch Linux; other distributions should work too. You need Rust (`sudo pacman -S rust`, or [rustup](https://rustup.rs/)) and a C linker (`sudo pacman -S base-devel`). Then:
+
+```sh
+./build.sh
+```
+
+The executable is created at `target/release/yuva`. For video playback install libmpv (on Arch it comes with `sudo pacman -S mpv`) and run `./build-video.sh` instead. libmpv is linked dynamically, so there is nothing to copy next to the executable.
+
+To install for your user (menu entry, icon, `~/.local/bin/yuva`), run `release/install.sh`; add `--set-default` to make Yuva the default viewer for its image types. `release/uninstall.sh` removes it again.
+
+Notes for Linux:
+
+- Dragging a file out of the viewer is not available yet. It relies on a GTK window, which eframe does not provide.
+- File dialogs (Browse...) go through `xdg-desktop-portal`, so you need a portal backend for your desktop (KDE, GNOME and most others ship one).
+- "Move to Trash" uses the freedesktop trash.
+- Logs are written to `~/.local/state/yuva/logs` and settings to `~/.local/share/yuva`.
+- The Linux build is compiled with `target-cpu=x86-64-v3` (see `.cargo/config.toml`); delete that line for CPUs from before about 2015.
 
 ### Windows build
 
@@ -78,7 +98,7 @@ For diagnostic logging, pass `--debug`:
 .\target\release\yuva.exe --debug "C:\Path\To\image.png"
 ```
 
-Yuva writes its logs under `%LOCALAPPDATA%\Yuva\logs` when that directory is available.
+Yuva writes its logs under `%LOCALAPPDATA%\Yuva\logs` (Windows) or `~/.local/state/yuva/logs` (Linux) when that directory is available.
 
 ### Installing on Windows
 
@@ -114,7 +134,7 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **Mouse wheel** | Zoom around the cursor |
 | **Drag while zoomed in** | Pan the image |
 | **F** or **Fit** button | Fit/fill the window with the image |
-| **Drag while fitted** | Drag the file out of Yuva |
+| **Drag while fitted** | Drag the file out of Yuva (Windows only for now) |
 | **Ctrl while dragging** | Copy the file |
 | **Shift while dragging** | Move the file |
 | **Drop a file onto Yuva** | Open the dropped file |
@@ -157,7 +177,7 @@ The normal build enables the `png`, `jpeg`, `gif`, `webp`, `bmp`, `ico`, `tiff`,
 cargo build --release --features video
 ```
 
-Enabling that feature requires the libmpv development/import library at build time and `libmpv-2.dll` at runtime on Windows. Use `build-video.bat` after following the instructions in `libmpv/README.txt`.
+Enabling that feature requires the libmpv development/import library at build time and `libmpv-2.dll` at runtime on Windows. Use `build-video.bat` after following the instructions in `libmpv/README.txt`. On Linux, install libmpv through your package manager and use `build-video.sh`.
 
 ## License
 

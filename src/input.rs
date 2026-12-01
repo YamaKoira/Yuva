@@ -157,6 +157,9 @@ impl Yuva {
         }
     }
 
+    /// Windows only: the `drag` crate needs a GTK window on Linux, and eframe
+    /// (winit) doesn't have one.
+    #[cfg(windows)]
     pub(crate) fn start_native_drag(
         &mut self,
         ctx: &egui::Context,

@@ -48,9 +48,6 @@ pub(crate) fn release_stuck_left_button(frame: &eframe::Frame, inside_pos: Pos2,
     }
 }
 
-#[cfg(not(windows))]
-pub(crate) fn release_stuck_left_button(_frame: &eframe::Frame, _inside_pos: Pos2, _pixels_per_point: f32) {}
-
 // ---------------------------------------------------------------------------
 // Windows: finer timer resolution
 // ---------------------------------------------------------------------------
@@ -73,4 +70,30 @@ pub(crate) fn raise_timer_resolution() {
 
 #[cfg(not(windows))]
 pub(crate) fn raise_timer_resolution() {}
+
+// ---------------------------------------------------------------------------
+// Linux: numbers in the C locale (libmpv insists on it)
+// ---------------------------------------------------------------------------
+
+/// libmpv refuses to start unless LC_NUMERIC is "C". Rust never changes the
+/// locale itself, but a toolkit might, so pin it before any other thread runs.
+#[cfg(unix)]
+pub(crate) fn ensure_c_numeric_locale() {
+    use std::ffi::{c_char, c_int};
+
+    unsafe extern "C" {
+        fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
+    }
+
+    // LC_NUMERIC is 1 on glibc and musl.
+    const LC_NUMERIC: c_int = 1;
+
+    // SAFETY: called once at startup with a valid, NUL-terminated string.
+    unsafe {
+        setlocale(LC_NUMERIC, c"C".as_ptr());
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn ensure_c_numeric_locale() {}
 

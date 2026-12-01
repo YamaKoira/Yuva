@@ -62,6 +62,7 @@ use image::{AnimationDecoder, ImageDecoder};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(windows)]
 const TRANSPARENT_DRAG_PREVIEW: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
     8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 8, 215, 99, 248, 207,
@@ -77,6 +78,7 @@ const MAX_TEXTURE_DIMENSION: u32 = 8192;
 
 const MOVE_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const MOVE_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Default size of the decoded-image cache (adjustable in Settings).
@@ -113,6 +115,7 @@ const SETTINGS_KEY: &str = "yuva-settings";
 
 type BoxError = Box<dyn Error + Send + Sync>;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct PendingMove {
     path: PathBuf,
     started_at: Instant,
@@ -565,6 +568,7 @@ fn main() -> eframe::Result {
     let _log_guard = init_logging(debug);
 
     raise_timer_resolution();
+    ensure_c_numeric_locale();
 
     if debug {
         spawn_window_watcher();
@@ -588,6 +592,14 @@ fn main() -> eframe::Result {
 
             if let Some(icon) = window_icon() {
                 viewport = viewport.with_icon(icon);
+            }
+
+            // Lets the desktop match the window to yuva.desktop (icon, taskbar
+            // grouping). Linux only: eframe also names its settings folder after
+            // the app id, and on Windows that must stay "Yuva".
+            #[cfg(target_os = "linux")]
+            {
+                viewport = viewport.with_app_id("yuva");
             }
 
             viewport
