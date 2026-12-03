@@ -594,9 +594,9 @@ impl Yuva {
                 ctx.request_repaint();
             }
 
-            // Previous / next, right beside Fit and Refresh (only with several
-            // images). The arrow keys keep working as before.
-            if self.files.len() > 1 {
+            // Previous / next, right beside Fit and Refresh (shown even for a single image, so
+            // right-click can still jump folders). The arrow keys keep working as before.
+            if !self.files.is_empty() {
                 let side = fit_rect.height();
                 let top = rect.min.y + 12.0;
 

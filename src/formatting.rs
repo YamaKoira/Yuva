@@ -56,10 +56,41 @@ pub(crate) fn window_title(path: Option<&Path>, position: Option<(usize, usize)>
         name
     };
 
+    let shown = format!("{}{shown}", title_folder(path));
+
     match position {
         Some((index, total)) => format!("Yuva - {index} / {total} - {shown}"),
         None => format!("Yuva - {shown}"),
     }
+}
+
+/// The folder part of the title: the whole path when it is short, otherwise
+/// ".../yama/Documents/GitHub/" (the last three folders). Empty when the path
+/// has no folder. Ends with a separator so the file name can follow directly.
+fn title_folder(path: &Path) -> String {
+    use std::path::{Component, MAIN_SEPARATOR};
+
+    let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
+        return String::new();
+    };
+
+    let names: Vec<String> = parent
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+
+    if names.len() > 3 {
+        let tail = names[names.len() - 3..].join(&MAIN_SEPARATOR.to_string());
+        return format!("...{MAIN_SEPARATOR}{tail}{MAIN_SEPARATOR}");
+    }
+
+    let text = parent.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+
+    format!("{trimmed}{MAIN_SEPARATOR}")
 }
 
 pub(crate) fn format_clock(seconds: f64) -> String {
