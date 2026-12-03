@@ -23,15 +23,39 @@ pub(crate) fn supported_image(path: &Path) -> bool {
         })
 }
 
-pub(crate) fn sort_files(files: &mut [PathBuf]) {
-    let key = |path: &PathBuf| {
-        let name = path
-            .file_name()
+/// Settings > Sort by: false = by file name, true = by file type (extension,
+/// then name). A global so the background folder scans use it too.
+static SORT_BY_TYPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_sort_by_type(on: bool) {
+    SORT_BY_TYPE.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn sort_by_type() -> bool {
+    SORT_BY_TYPE.load(Ordering::Relaxed)
+}
+
+/// Sort key for a file: (extension if sorting by type, lowercase name, name).
+pub(crate) fn file_sort_key(path: &Path) -> (String, String, String) {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+
+    let kind = if sort_by_type() {
+        path.extension()
+            .map(|extension| extension.to_string_lossy().to_lowercase())
             .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        (name.to_lowercase(), name)
+    } else {
+        String::new()
     };
+
+    (kind, name.to_lowercase(), name)
+}
+
+pub(crate) fn sort_files(files: &mut [PathBuf]) {
+    let key = |path: &PathBuf| file_sort_key(path);
 
     // Worth spreading over the cores only for big folders.
     if files.len() > 3000 {
@@ -39,6 +63,14 @@ pub(crate) fn sort_files(files: &mut [PathBuf]) {
     } else {
         files.sort_by_cached_key(key);
     }
+}
+
+/// Folders are always ordered by name, whatever "Sort by" says.
+pub(crate) fn sort_by_name(paths: &mut [PathBuf]) {
+    paths.sort_by_cached_key(|path| {
+        let name = file_name(path);
+        (name.to_lowercase(), name)
+    });
 }
 
 /// `canonicalize()` returns `\\?\C:\...` paths on Windows, which several drop
@@ -140,7 +172,7 @@ pub(crate) fn sibling_directories(directory: &Path) -> Option<Vec<PathBuf>> {
         .map(|entry| entry.path())
         .collect();
 
-    sort_files(&mut folders);
+    sort_by_name(&mut folders);
     Some(folders)
 }
 

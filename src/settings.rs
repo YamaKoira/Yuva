@@ -14,6 +14,14 @@ pub(crate) enum BackgroundStyle {
     Checkerboard,
 }
 
+/// How images are ordered in a folder (Settings > Sort by).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SortBy {
+    #[default]
+    Filename,
+    FileType,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub(crate) struct Settings {
@@ -22,6 +30,7 @@ pub(crate) struct Settings {
     pub(crate) background_hex: String,
     pub(crate) favorites_dir: String,
     pub(crate) wrap_around: bool,
+    pub(crate) sort_by: SortBy,
     pub(crate) video_loop: bool,
     /// Remembers the last mute state, so "start muted" is just that.
     pub(crate) video_muted: bool,
@@ -51,6 +60,7 @@ impl Default for Settings {
             background_hex: "#000000".to_owned(),
             favorites_dir: String::new(),
             wrap_around: true,
+            sort_by: SortBy::Filename,
             video_loop: true,
             video_muted: false,
             video_volume: 70.0,

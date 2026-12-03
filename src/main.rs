@@ -33,6 +33,7 @@ mod viewer;
 mod convert;
 mod decode;
 mod favorites;
+mod gallery;
 mod files;
 mod formatting;
 mod loader;
@@ -46,6 +47,7 @@ mod settings;
 use convert::*;
 use decode::*;
 use favorites::*;
+use gallery::*;
 use files::*;
 use formatting::*;
 use loader::*;
@@ -126,11 +128,15 @@ struct PendingMove {
 /// Every control, for the cheat sheet in the settings window.
 const CONTROLS: &[(&str, &str)] = &[
     ("Left / Right", "Previous / next image"),
+    ("Right-click the arrow buttons", "Previous / next folder"),
+    ("G or Gallery button", "Folder view (G or Image button: back)"),
+    ("Up button / Backspace", "Up one folder (in the folder view)"),
+    ("Folder view: Up / Down / Enter", "Select / open"),
     ("Up or Home", "First image"),
     ("Down or End", "Last image"),
     ("Mouse wheel", "Zoom at the cursor"),
     ("Drag (zoomed in)", "Pan the image"),
-    ("F or Fit button", "Fill the window with the image (again: back to normal)"),
+    ("F, Fit button or double-click", "Fill the window with the image (again: back to normal)"),
     ("Drag (fitted)", "Drag the file out (Ctrl copies, Shift moves)"),
     ("Drop a file on Yuva", "Open that image"),
     ("R / Shift+R", "Rotate right / left and save (JPEG, PNG)"),
@@ -265,6 +271,8 @@ struct Yuva {
     applied_smoothing: bool,
     settings_open: bool,
     settings_tab: SettingsTab,
+    /// The folder view; `Some` while it is on screen.
+    gallery: Option<Gallery>,
     properties: Option<FileProperties>,
     rename: Option<RenameState>,
     convert_task: Option<ConvertTask>,
@@ -334,6 +342,9 @@ impl Yuva {
 
         let loaded_settings: Settings = stored_settings.unwrap_or_default();
 
+        // Before the first folder scan starts.
+        set_sort_by_type(loaded_settings.sort_by == SortBy::FileType);
+
         let mut app = Self {
             texture: None,
             current: None,
@@ -352,6 +363,7 @@ impl Yuva {
             saved_settings: loaded_settings,
             settings_open: false,
             settings_tab: SettingsTab::General,
+            gallery: None,
             properties: None,
             rename: None,
             convert_task: None,
@@ -469,6 +481,7 @@ impl Yuva {
             && self.last_refresh.elapsed() > Duration::from_secs(2)
         {
             self.refresh_files(&ctx, false);
+            self.relist_gallery();
         }
         self.poll_folder_pick();
         self.process_pending_move(&ctx);
@@ -485,8 +498,11 @@ impl Yuva {
         }
 
         self.advance_animation(&ctx);
+        self.apply_sort_setting(&ctx);
 
-        if !self.has_media() {
+        if self.gallery.is_some() {
+            self.show_gallery(ui);
+        } else if !self.has_media() {
             self.show_empty_state(ui, &ctx);
         } else {
             self.show_viewer(ui, frame);

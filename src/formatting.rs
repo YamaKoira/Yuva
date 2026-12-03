@@ -67,7 +67,7 @@ pub(crate) fn window_title(path: Option<&Path>, position: Option<(usize, usize)>
 /// The folder part of the title: the whole path when it is short, otherwise
 /// ".../yama/Documents/GitHub/" (the last three folders). Empty when the path
 /// has no folder. Ends with a separator so the file name can follow directly.
-fn title_folder(path: &Path) -> String {
+pub(crate) fn title_folder(path: &Path) -> String {
     use std::path::{Component, MAIN_SEPARATOR};
 
     let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
@@ -91,6 +91,11 @@ fn title_folder(path: &Path) -> String {
     let trimmed = text.trim_end_matches(['/', '\\']);
 
     format!("{trimmed}{MAIN_SEPARATOR}")
+}
+
+/// "Yuva - Gallery - .../yama/Documents/GitHub/"
+pub(crate) fn gallery_title(dir: &Path) -> String {
+    format!("Yuva - Gallery - {}", title_folder(&dir.join("_")))
 }
 
 pub(crate) fn format_clock(seconds: f64) -> String {

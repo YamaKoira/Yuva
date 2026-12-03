@@ -232,6 +232,12 @@ impl Yuva {
                             "Wrap around at the first and last image",
                         );
 
+                        ui.horizontal(|ui| {
+                            ui.label("Sort by:");
+                            ui.radio_value(&mut self.settings.sort_by, SortBy::Filename, "Filename");
+                            ui.radio_value(&mut self.settings.sort_by, SortBy::FileType, "File type");
+                        });
+
                         if video::ENABLED {
                             ui.add_space(8.0);
                             ui.strong("Video");

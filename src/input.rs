@@ -42,6 +42,17 @@ impl Yuva {
             }
         }
 
+        // The folder view has its own keys.
+        if self.gallery.is_some() {
+            self.handle_gallery_keys(ctx);
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) && self.has_media() {
+            self.open_gallery(ctx, false);
+            return;
+        }
+
         // consume_key so no widget can swallow arrows for focus navigation.
         if self.video_active {
             // Shift+arrows are consumed before the plain arrows below.

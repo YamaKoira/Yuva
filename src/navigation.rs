@@ -32,6 +32,7 @@ impl Yuva {
         self.open_scan = Some((resolved.clone(), scan_rx));
 
         self.video_resume = None;
+        self.gallery = None;
         self.loader.bump_epoch();
         // Re-read from disk in case the file changed since it was cached.
         self.loader.forget(&resolved);

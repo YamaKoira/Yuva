@@ -146,6 +146,9 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **Alt+Enter** | Show file properties |
 | **Right-click** | Open the context menu |
 | **Right-click** previous/next buttons | Previous / next folder |
+| **G** or **Gallery** button | Folder view: a list of the folder's sub-folders, images and videos. Click a folder to open it, a file to view it. **Image** button (or G) goes back to the same image; after changing folder it opens that folder's first image |
+| **Up** button | Up one folder (opens the folder view there). In the folder view: Up button, **Backspace** or the **..** row |
+| Folder view keys | **Up / Down / PageUp / PageDown / Home / End** select, **Enter** opens, **F5** refreshes |
 | **S** | Open Settings |
 | **F1** | Open the controls reference |
 | **Esc** or **middle-click** | Close Yuva |

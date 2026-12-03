@@ -7,24 +7,28 @@ impl Yuva {
     /// Keeps the window title in step with the image on screen and its place
     /// in the folder ("Yuva - 3 / 120 - name"). Cheap: only sends on change.
     pub(crate) fn sync_title(&mut self, ctx: &egui::Context) {
-        let position = match self.title_path.as_deref() {
-            Some(path) if self.files.len() > 1 => {
-                let index = if self
-                    .files
-                    .get(self.current_file)
-                    .is_some_and(|file| file == path)
-                {
-                    Some(self.current_file)
-                } else {
-                    self.files.iter().position(|file| file == path)
-                };
+        let title = if let Some(gallery) = &self.gallery {
+            gallery_title(&gallery.dir)
+        } else {
+            let position = match self.title_path.as_deref() {
+                Some(path) if self.files.len() > 1 => {
+                    let index = if self
+                        .files
+                        .get(self.current_file)
+                        .is_some_and(|file| file == path)
+                    {
+                        Some(self.current_file)
+                    } else {
+                        self.files.iter().position(|file| file == path)
+                    };
 
-                index.map(|index| (index + 1, self.files.len()))
-            }
-            _ => None,
+                    index.map(|index| (index + 1, self.files.len()))
+                }
+                _ => None,
+            };
+
+            window_title(self.title_path.as_deref(), position)
         };
-
-        let title = window_title(self.title_path.as_deref(), position);
 
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -494,7 +498,7 @@ impl Yuva {
             below_y = pill.bottom() + 8.0;
         }
 
-        let zone = Rect::from_min_size(rect.min, Vec2::new(300.0, 56.0));
+        let zone = Rect::from_min_size(rect.min, Vec2::new(460.0, 56.0));
         let zone_hovered = !modal && pointer.is_some_and(|p| zone.contains(p));
 
         // Progress panel for long conversions, under the status message.
@@ -652,6 +656,40 @@ impl Yuva {
                 previous_response
                     .on_hover_text("Previous image (right-click: previous folder)");
                 next_response.on_hover_text("Next image (right-click: next folder)");
+
+                // Up one folder and the folder view (gallery).
+                let pill_fill = |hovered: bool| {
+                    egui::Color32::from_gray(if hovered { 100 } else { 64 })
+                };
+
+                let up_rect =
+                    measure_pill(painter, Pos2::new(next_rect.right() + 8.0, top), "Up");
+                let up_response =
+                    ui.interact(up_rect, ui.id().with("up-folder"), egui::Sense::click());
+                paint_pill(painter, up_rect.min, "Up", pill_fill(up_response.hovered()));
+
+                let gallery_rect =
+                    measure_pill(painter, Pos2::new(up_rect.right() + 8.0, top), "Gallery");
+                let gallery_response = ui.interact(
+                    gallery_rect,
+                    ui.id().with("gallery-button"),
+                    egui::Sense::click(),
+                );
+                paint_pill(
+                    painter,
+                    gallery_rect.min,
+                    "Gallery",
+                    pill_fill(gallery_response.hovered()),
+                );
+
+                if up_response.clicked() {
+                    self.open_gallery(&ctx, true);
+                } else if gallery_response.clicked() {
+                    self.open_gallery(&ctx, false);
+                }
+
+                up_response.on_hover_text("Up one folder (opens the folder view)");
+                gallery_response.on_hover_text("Folder view (G)");
             }
         }
 
