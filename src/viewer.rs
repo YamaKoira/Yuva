@@ -197,6 +197,15 @@ impl Yuva {
             );
         }
 
+        // Double-click the image or video: same as the Fit button / F key.
+        if !modal
+            && !self.ignore_stale_primary
+            && response.double_clicked_by(egui::PointerButton::Primary)
+        {
+            self.fill_requested = true;
+            ctx.request_repaint();
+        }
+
         // Click a video to play / pause it.
         if !modal
             && self.video_active
@@ -628,11 +637,21 @@ impl Yuva {
                     button_fill(next_response.hovered()),
                 );
 
+                // Left-click: previous / next image. Right-click: previous /
+                // next folder (the sibling folders next to the current one).
                 if previous_response.clicked() {
                     self.navigate(&ctx, -1);
                 } else if next_response.clicked() {
                     self.navigate(&ctx, 1);
+                } else if previous_response.secondary_clicked() {
+                    self.navigate_folder(&ctx, -1);
+                } else if next_response.secondary_clicked() {
+                    self.navigate_folder(&ctx, 1);
                 }
+
+                previous_response
+                    .on_hover_text("Previous image (right-click: previous folder)");
+                next_response.on_hover_text("Next image (right-click: next folder)");
             }
         }
 

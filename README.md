@@ -9,7 +9,7 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 ## Features
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
-- **Fast folder navigation.** Use the arrow keys, or the previous/next buttons in the top-left corner (right beside Fit and Refresh), to move between images in the same folder. Neighbouring images are decoded in the background and cached to make navigation feel immediate.
+- **Fast folder navigation.** Use the arrow keys, or the previous/next buttons in the top-left corner (right beside Fit and Refresh), to move between images in the same folder. **Right-click** the previous/next buttons to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
 - **Zoom and pan.** Zoom with the mouse wheel, zooming around the cursor; drag to pan when zoomed in. Fit the image to the window again at any time.
 - **Animated images.** GIF and animated WebP files play in the viewer.
 - **Useful file operations.** Rename files, move them to the Recycle Bin, or permanently delete them after confirmation.
@@ -133,7 +133,7 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **Down** or **End** | Last image in the folder |
 | **Mouse wheel** | Zoom around the cursor |
 | **Drag while zoomed in** | Pan the image |
-| **F** or **Fit** button | Fit/fill the window with the image |
+| **F**, **Fit** button or **double-click** | Fit/fill the window with the image |
 | **Drag while fitted** | Drag the file out of Yuva (Windows only for now) |
 | **Ctrl while dragging** | Copy the file |
 | **Shift while dragging** | Move the file |
@@ -145,6 +145,7 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **F2** | Rename the file |
 | **Alt+Enter** | Show file properties |
 | **Right-click** | Open the context menu |
+| **Right-click** previous/next buttons | Previous / next folder |
 | **S** | Open Settings |
 | **F1** | Open the controls reference |
 | **Esc** or **middle-click** | Close Yuva |

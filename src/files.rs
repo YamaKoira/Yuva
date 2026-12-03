@@ -119,3 +119,49 @@ pub(crate) fn directory_images(path: &Path) -> Vec<PathBuf> {
 
     files
 }
+
+/// Sibling folders of `directory` (same parent), sorted like image names.
+/// Hidden (dot) folders are left out. Returns `None` if there is no parent.
+pub(crate) fn sibling_directories(directory: &Path) -> Option<Vec<PathBuf>> {
+    let parent = directory.parent().filter(|parent| !parent.as_os_str().is_empty())?;
+
+    let mut folders: Vec<PathBuf> = fs::read_dir(parent)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            let is_dir = match entry.file_type() {
+                Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+                Ok(kind) => kind.is_dir(),
+                Err(_) => false,
+            };
+            is_dir && !hidden
+        })
+        .map(|entry| entry.path())
+        .collect();
+
+    sort_files(&mut folders);
+    Some(folders)
+}
+
+/// First supported image or video in `directory` (in the normal sort order),
+/// or `None` if the folder has none or can't be read.
+pub(crate) fn first_image_in(directory: &Path) -> Option<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(directory)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            let path = entry.path();
+            supported_image(&path)
+                && match entry.file_type() {
+                    Ok(kind) if kind.is_symlink() => path.is_file(),
+                    Ok(kind) => kind.is_file(),
+                    Err(_) => false,
+                }
+        })
+        .map(|entry| entry.path())
+        .collect();
+
+    sort_files(&mut files);
+    files.into_iter().next()
+}

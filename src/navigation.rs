@@ -148,6 +148,61 @@ impl Yuva {
         self.go_to(ctx, target, direction, notice);
     }
 
+    /// Jump to the first image of the next / previous sibling folder, e.g.
+    /// `dir/stuff1` -> `dir/stuff2`. Folders without images are skipped and
+    /// there is no wrap-around.
+    pub(crate) fn navigate_folder(&mut self, ctx: &egui::Context, direction: isize) {
+        // Based on where we're heading, so quick repeated clicks keep going.
+        let Some(base) = self
+            .wanted
+            .as_ref()
+            .map(|wanted| wanted.path.clone())
+            .or_else(|| self.files.get(self.current_file).cloned())
+        else {
+            return;
+        };
+
+        let Some(current_dir) = base.parent().map(Path::to_path_buf) else {
+            return;
+        };
+
+        let Some(folders) = sibling_directories(&current_dir) else {
+            self.set_notice("No other folders", NOTICE_SHORT);
+            ctx.request_repaint();
+            return;
+        };
+
+        let Some(position) = folders.iter().position(|folder| folder == &current_dir) else {
+            self.set_notice("No other folders", NOTICE_SHORT);
+            ctx.request_repaint();
+            return;
+        };
+
+        let mut index = position as isize + direction;
+
+        while index >= 0 && (index as usize) < folders.len() {
+            if let Some(first) = first_image_in(&folders[index as usize]) {
+                tracing::info!(
+                    from = %current_dir.display(),
+                    to = %folders[index as usize].display(),
+                    "Jumping to neighbouring folder"
+                );
+                self.open_path(ctx, &first);
+                return;
+            }
+
+            index += direction;
+        }
+
+        let text = if direction < 0 {
+            "First folder"
+        } else {
+            "Last folder"
+        };
+        self.set_notice(text, NOTICE_SHORT);
+        ctx.request_repaint();
+    }
+
     pub(crate) fn jump_to_edge(&mut self, ctx: &egui::Context, last: bool) {
         let count = self.files.len();
         if count < 2 {
