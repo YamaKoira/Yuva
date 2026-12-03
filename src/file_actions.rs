@@ -526,6 +526,11 @@ impl Yuva {
         if self.files.is_empty() {
             self.clear_viewer();
             self.title_path = None;
+
+            if let Some(dir) = path.parent() {
+                self.open_empty_gallery(ctx, dir);
+            }
+
             ctx.request_repaint();
             return;
         }

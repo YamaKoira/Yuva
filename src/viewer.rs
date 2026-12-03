@@ -234,38 +234,17 @@ impl Yuva {
 
         if !modal {
             response.context_menu(|ui| {
-                if ui.button("Rotate right (R)").clicked() {
-                    action = Some(MenuAction::RotateRight);
+                if ui.button("Open in new instance").clicked() {
+                    action = Some(MenuAction::NewInstance);
                     ui.close();
                 }
-
-                if ui.button("Rotate left (Shift+R)").clicked() {
-                    action = Some(MenuAction::RotateLeft);
-                    ui.close();
-                }
-
-                ui.separator();
 
                 if ui.button("Copy to favorites (Insert)").clicked() {
                     action = Some(MenuAction::Favorite);
                     ui.close();
                 }
 
-                if ui.button("Rename (F2)").clicked() {
-                    action = Some(MenuAction::Rename);
-                    ui.close();
-                }
-
-                // Videos open in the video editor; images (animated ones too)
-                // in the image editor.
-                if ui.button("Open in editor").clicked() {
-                    action = Some(if media_kind == MediaKind::Video {
-                        MenuAction::EditVideo
-                    } else {
-                        MenuAction::EditImage
-                    });
-                    ui.close();
-                }
+                ui.separator();
 
                 ui.menu_button("File operation", |ui| {
                     ui.menu_button("Convert to", |ui| {
@@ -280,6 +259,36 @@ impl Yuva {
                             }
                         }
                     });
+
+                    ui.menu_button("Rotate", |ui| {
+                        if ui.button("Rotate left (Shift+R)").clicked() {
+                            action = Some(MenuAction::RotateLeft);
+                            ui.close();
+                        }
+
+                        if ui.button("Rotate right (R)").clicked() {
+                            action = Some(MenuAction::RotateRight);
+                            ui.close();
+                        }
+                    });
+
+                    // Videos open in the video editor; images (animated ones
+                    // too) in the image editor.
+                    if ui.button("Open in editor").clicked() {
+                        action = Some(if media_kind == MediaKind::Video {
+                            MenuAction::EditVideo
+                        } else {
+                            MenuAction::EditImage
+                        });
+                        ui.close();
+                    }
+
+                    ui.separator();
+
+                    if ui.button("Rename (F2)").clicked() {
+                        action = Some(MenuAction::Rename);
+                        ui.close();
+                    }
 
                     ui.separator();
 
@@ -303,11 +312,6 @@ impl Yuva {
 
                 if ui.button("Settings (S)").clicked() {
                     action = Some(MenuAction::Settings);
-                    ui.close();
-                }
-
-                if ui.button("Open in new instance").clicked() {
-                    action = Some(MenuAction::NewInstance);
                     ui.close();
                 }
             });
@@ -498,8 +502,14 @@ impl Yuva {
             below_y = pill.bottom() + 8.0;
         }
 
-        let zone = Rect::from_min_size(rect.min, Vec2::new(460.0, 56.0));
-        let zone_hovered = !modal && pointer.is_some_and(|p| zone.contains(p));
+        // Arrows hide in the top-left corner, Fit and Gallery in the top-right.
+        let left_zone = Rect::from_min_size(rect.min, Vec2::new(130.0, 56.0));
+        let right_zone = Rect::from_min_max(
+            Pos2::new(rect.right() - 200.0, rect.min.y),
+            Pos2::new(rect.right(), rect.min.y + 56.0),
+        );
+        let left_hovered = !modal && pointer.is_some_and(|p| left_zone.contains(p));
+        let right_hovered = !modal && pointer.is_some_and(|p| right_zone.contains(p));
 
         // Progress panel for long conversions, under the status message.
         if let Some(task) = &self.convert_task {
@@ -559,138 +569,107 @@ impl Yuva {
             }
         }
 
-        if zone_hovered {
-            let fit_rect = measure_pill(painter, Pos2::new(next_x, rect.min.y + 12.0), "Fit");
+        let pill_fill =
+            |hovered: bool| egui::Color32::from_gray(if hovered { 100 } else { 64 });
+
+        // Top-left: previous / next (shown even for a single image, so
+        // right-click can still jump folders). The arrow keys work as before.
+        if left_hovered && !self.files.is_empty() {
+            let side = row_height;
+            let top = rect.min.y + 12.0;
+
+            let previous_rect =
+                Rect::from_min_size(Pos2::new(next_x, top), Vec2::splat(side));
+            let next_rect = Rect::from_min_size(
+                Pos2::new(previous_rect.right() + 4.0, top),
+                Vec2::splat(side),
+            );
+
+            let previous_response = ui.interact(
+                previous_rect,
+                ui.id().with("previous-image"),
+                egui::Sense::click(),
+            );
+            let next_response = ui.interact(
+                next_rect,
+                ui.id().with("next-image"),
+                egui::Sense::click(),
+            );
+
+            let button_fill = |hovered: bool| if hovered { 100 } else { 64 };
+
+            paint_arrow(
+                painter,
+                previous_rect,
+                self.arrow_left.as_ref().map(|texture| texture.id()),
+                -1.0,
+                button_fill(previous_response.hovered()),
+            );
+            paint_arrow(
+                painter,
+                next_rect,
+                self.arrow_right.as_ref().map(|texture| texture.id()),
+                1.0,
+                button_fill(next_response.hovered()),
+            );
+
+            // Left-click: previous / next image. Right-click: previous /
+            // next folder (the sibling folders next to the current one).
+            if previous_response.clicked() {
+                self.navigate(&ctx, -1);
+            } else if next_response.clicked() {
+                self.navigate(&ctx, 1);
+            } else if previous_response.secondary_clicked() {
+                self.navigate_folder(&ctx, -1);
+            } else if next_response.secondary_clicked() {
+                self.navigate_folder(&ctx, 1);
+            }
+
+            previous_response.on_hover_text("Previous image (right-click: previous folder)");
+            next_response.on_hover_text("Next image (right-click: next folder)");
+        }
+
+        // Top-right: Fit, then Gallery in the corner.
+        if right_hovered {
+            let top = rect.min.y + 12.0;
+
+            let gallery_size = measure_pill(painter, Pos2::ZERO, "Gallery").size();
+            let gallery_rect = Rect::from_min_size(
+                Pos2::new(rect.right() - 12.0 - gallery_size.x, top),
+                gallery_size,
+            );
+
+            let fit_size = measure_pill(painter, Pos2::ZERO, "Fit").size();
+            let fit_rect = Rect::from_min_size(
+                Pos2::new(gallery_rect.left() - 8.0 - fit_size.x, top),
+                fit_size,
+            );
+
             let fit_response =
                 ui.interact(fit_rect, ui.id().with("fit-button"), egui::Sense::click());
+            let gallery_response = ui.interact(
+                gallery_rect,
+                ui.id().with("gallery-button"),
+                egui::Sense::click(),
+            );
 
-            let fill = if fit_response.hovered() {
-                egui::Color32::from_gray(100)
-            } else {
-                egui::Color32::from_gray(64)
-            };
-
-            paint_pill(painter, fit_rect.min, "Fit", fill);
+            paint_pill(painter, fit_rect.min, "Fit", pill_fill(fit_response.hovered()));
+            paint_pill(
+                painter,
+                gallery_rect.min,
+                "Gallery",
+                pill_fill(gallery_response.hovered()),
+            );
 
             if fit_response.clicked() {
                 self.fill_requested = true;
                 ctx.request_repaint();
+            } else if gallery_response.clicked() {
+                self.open_gallery(&ctx, false);
             }
 
-            let refresh_rect = measure_pill(
-                painter,
-                Pos2::new(fit_rect.right() + 8.0, rect.min.y + 12.0),
-                "Refresh",
-            );
-            let refresh_response =
-                ui.interact(refresh_rect, ui.id().with("refresh-button"), egui::Sense::click());
-
-            let refresh_fill = if refresh_response.hovered() {
-                egui::Color32::from_gray(100)
-            } else {
-                egui::Color32::from_gray(64)
-            };
-
-            paint_pill(painter, refresh_rect.min, "Refresh", refresh_fill);
-
-            if refresh_response.clicked() {
-                self.refresh_requested = true;
-                ctx.request_repaint();
-            }
-
-            // Previous / next, right beside Fit and Refresh (shown even for a single image, so
-            // right-click can still jump folders). The arrow keys keep working as before.
-            if !self.files.is_empty() {
-                let side = fit_rect.height();
-                let top = rect.min.y + 12.0;
-
-                let previous_rect = Rect::from_min_size(
-                    Pos2::new(refresh_rect.right() + 8.0, top),
-                    Vec2::splat(side),
-                );
-                let next_rect = Rect::from_min_size(
-                    Pos2::new(previous_rect.right() + 4.0, top),
-                    Vec2::splat(side),
-                );
-
-                let previous_response = ui.interact(
-                    previous_rect,
-                    ui.id().with("previous-image"),
-                    egui::Sense::click(),
-                );
-                let next_response = ui.interact(
-                    next_rect,
-                    ui.id().with("next-image"),
-                    egui::Sense::click(),
-                );
-
-                let button_fill = |hovered: bool| if hovered { 100 } else { 64 };
-
-                paint_arrow(
-                    painter,
-                    previous_rect,
-                    self.arrow_left.as_ref().map(|texture| texture.id()),
-                    -1.0,
-                    button_fill(previous_response.hovered()),
-                );
-                paint_arrow(
-                    painter,
-                    next_rect,
-                    self.arrow_right.as_ref().map(|texture| texture.id()),
-                    1.0,
-                    button_fill(next_response.hovered()),
-                );
-
-                // Left-click: previous / next image. Right-click: previous /
-                // next folder (the sibling folders next to the current one).
-                if previous_response.clicked() {
-                    self.navigate(&ctx, -1);
-                } else if next_response.clicked() {
-                    self.navigate(&ctx, 1);
-                } else if previous_response.secondary_clicked() {
-                    self.navigate_folder(&ctx, -1);
-                } else if next_response.secondary_clicked() {
-                    self.navigate_folder(&ctx, 1);
-                }
-
-                previous_response
-                    .on_hover_text("Previous image (right-click: previous folder)");
-                next_response.on_hover_text("Next image (right-click: next folder)");
-
-                // Up one folder and the folder view (gallery).
-                let pill_fill = |hovered: bool| {
-                    egui::Color32::from_gray(if hovered { 100 } else { 64 })
-                };
-
-                let up_rect =
-                    measure_pill(painter, Pos2::new(next_rect.right() + 8.0, top), "Up");
-                let up_response =
-                    ui.interact(up_rect, ui.id().with("up-folder"), egui::Sense::click());
-                paint_pill(painter, up_rect.min, "Up", pill_fill(up_response.hovered()));
-
-                let gallery_rect =
-                    measure_pill(painter, Pos2::new(up_rect.right() + 8.0, top), "Gallery");
-                let gallery_response = ui.interact(
-                    gallery_rect,
-                    ui.id().with("gallery-button"),
-                    egui::Sense::click(),
-                );
-                paint_pill(
-                    painter,
-                    gallery_rect.min,
-                    "Gallery",
-                    pill_fill(gallery_response.hovered()),
-                );
-
-                if up_response.clicked() {
-                    self.open_gallery(&ctx, true);
-                } else if gallery_response.clicked() {
-                    self.open_gallery(&ctx, false);
-                }
-
-                up_response.on_hover_text("Up one folder (opens the folder view)");
-                gallery_response.on_hover_text("Folder view (G)");
-            }
+            fit_response.on_hover_text("Fill the window (F or double-click)");
+            gallery_response.on_hover_text("Folder view (G)");
         }
 
         if self.confirm_delete.is_some() {

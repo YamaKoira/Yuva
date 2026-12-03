@@ -9,7 +9,7 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 ## Features
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
-- **Fast folder navigation.** Use the arrow keys, or the previous/next buttons in the top-left corner (right beside Fit and Refresh), to move between images in the same folder. **Right-click** the previous/next buttons to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
+- **Fast folder navigation.** Use the arrow keys, or the previous/next buttons in the top-left corner (Fit and Gallery sit in the top-right corner), to move between images in the same folder. **Right-click** the previous/next buttons to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
 - **Zoom and pan.** Zoom with the mouse wheel, zooming around the cursor; drag to pan when zoomed in. Fit the image to the window again at any time.
 - **Animated images.** GIF and animated WebP files play in the viewer.
 - **Useful file operations.** Rename files, move them to the Recycle Bin, or permanently delete them after confirmation.
@@ -146,8 +146,9 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **Alt+Enter** | Show file properties |
 | **Right-click** | Open the context menu |
 | **Right-click** previous/next buttons | Previous / next folder |
-| **G** or **Gallery** button | Folder view: a list of the folder's sub-folders, images and videos. Click a folder to open it, a file to view it. **Image** button (or G) goes back to the same image; after changing folder it opens that folder's first image |
-| **Up** button | Up one folder (opens the folder view there). In the folder view: Up button, **Backspace** or the **..** row |
+| **G** or **Gallery** button (top-right) | Folder view: a list of the folder's sub-folders, images and videos. Click a folder to open it, a file to view it. **Image** button (or G) goes back to the same image; after changing folder it opens that folder's first image |
+| Folder view path bar | Click a folder name to jump back to it; click empty space in the bar to type or paste another folder (Enter goes there, Esc cancels) |
+| **Up** button / **Backspace** | In the folder view: up one folder |
 | Folder view keys | **Up / Down / PageUp / PageDown / Home / End** select, **Enter** opens, **F5** refreshes |
 | **S** | Open Settings |
 | **F1** | Open the controls reference |

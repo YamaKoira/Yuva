@@ -45,11 +45,17 @@ pub(crate) struct Gallery {
     pub(crate) resume: Option<VideoResume>,
     pub(crate) scroll_request: Option<ScrollRequest>,
     pub(crate) scroll_y: f32,
+    /// `Some` while the path bar is being edited (typing / pasting a folder).
+    pub(crate) path_edit: Option<String>,
+    /// Select all the text in the path bar once it has focus.
+    pub(crate) path_select: bool,
 }
 
 pub(crate) enum GalleryAction {
     OpenDir(PathBuf),
     OpenFile(PathBuf),
+    /// A path typed into the path bar.
+    GoTo(String),
     Image,
     Relist,
 }
@@ -209,6 +215,193 @@ fn columns(right: f32, total_width: f32) -> Columns {
     }
 }
 
+const PATH_BAR_HEIGHT: f32 = 28.0;
+const CRUMB_SEPARATOR: f32 = 16.0;
+const CRUMB_MORE: f32 = 30.0;
+
+/// One clickable folder name in the path bar. Returns true when clicked.
+fn crumb(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    bar: Rect,
+    id: egui::Id,
+    x: &mut f32,
+    width: f32,
+    label: &str,
+) -> bool {
+    let rect = Rect::from_min_size(
+        Pos2::new(*x, bar.top() + 3.0),
+        Vec2::new(width, bar.height() - 6.0),
+    );
+
+    let response = ui.interact(rect, id, egui::Sense::click());
+
+    if response.hovered() {
+        painter.rect_filled(rect, 3.0, egui::Color32::from_gray(66));
+    }
+
+    painter.text(
+        Pos2::new(rect.left() + 7.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(15.0),
+        egui::Color32::from_gray(230),
+    );
+
+    *x += width;
+    response.clicked()
+}
+
+/// The path bar: the folder as clickable parts (click one to jump back that
+/// far), or, after clicking empty space in it, a text box to type or paste a
+/// folder into.
+fn path_bar(
+    ui: &mut egui::Ui,
+    dir: &Path,
+    edit: &mut Option<String>,
+    select_pending: &mut bool,
+) -> Option<GalleryAction> {
+    let width = (ui.available_width() - 8.0).max(80.0);
+    let mut action = None;
+
+    if let Some(text) = edit.as_mut() {
+        let output = egui::TextEdit::singleline(text)
+            .desired_width(width)
+            .margin(Vec2::new(8.0, 5.0))
+            .show(ui);
+
+        let response = output.response.clone();
+
+        if *select_pending {
+            *select_pending = false;
+            response.request_focus();
+
+            // Highlight everything, so typing or pasting replaces it.
+            let end = text.chars().count();
+            let mut state = output.state;
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(end),
+            )));
+            state.store(ui.ctx(), response.id);
+        }
+
+        let escape = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+        if response.lost_focus() || escape {
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+            if enter && !escape {
+                action = Some(GalleryAction::GoTo(text.clone()));
+            }
+
+            *edit = None;
+        }
+
+        return action;
+    }
+
+    let (bar, bar_response) =
+        ui.allocate_exact_size(Vec2::new(width, PATH_BAR_HEIGHT), egui::Sense::click());
+    let painter = ui.painter().with_clip_rect(bar);
+    painter.rect_filled(bar, 4.0, egui::Color32::from_gray(36));
+
+    let mut segments: Vec<(String, PathBuf)> = dir
+        .ancestors()
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .map(|ancestor| {
+            let label = match ancestor.file_name() {
+                Some(name) => name.to_string_lossy().into_owned(),
+                None => ancestor.display().to_string(),
+            };
+
+            (label, ancestor.to_path_buf())
+        })
+        .collect();
+    segments.reverse();
+
+    let font = FontId::proportional(15.0);
+    let widths: Vec<f32> = segments
+        .iter()
+        .map(|(label, _)| {
+            painter
+                .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+                + 14.0
+        })
+        .collect();
+
+    // Show as many of the last folders as fit; the rest hide behind "...".
+    let room = bar.width() - 12.0;
+    let mut first = segments.len();
+    let mut used = 0.0;
+
+    for index in (0..segments.len()).rev() {
+        let need = widths[index]
+            + if index + 1 < segments.len() {
+                CRUMB_SEPARATOR
+            } else {
+                0.0
+            };
+        let reserve = if index > 0 { CRUMB_MORE } else { 0.0 };
+
+        if first < segments.len() && used + need + reserve > room {
+            break;
+        }
+
+        used += need;
+        first = index;
+    }
+
+    let mut x = bar.left() + 6.0;
+    let mut clicked: Option<PathBuf> = None;
+    let dim = egui::Color32::from_gray(130);
+
+    if first > 0 && first <= segments.len() {
+        if crumb(ui, &painter, bar, ui.id().with("crumb-more"), &mut x, CRUMB_MORE, "...") {
+            clicked = Some(segments[first - 1].1.clone());
+        }
+    }
+
+    for index in first..segments.len() {
+        let (label, path) = &segments[index];
+
+        if crumb(
+            ui,
+            &painter,
+            bar,
+            ui.id().with(("crumb", index)),
+            &mut x,
+            widths[index],
+            label,
+        ) && path != dir
+        {
+            clicked = Some(path.clone());
+        }
+
+        if index + 1 < segments.len() {
+            painter.text(
+                Pos2::new(x + CRUMB_SEPARATOR / 2.0, bar.center().y),
+                Align2::CENTER_CENTER,
+                "\u{203A}",
+                font.clone(),
+                dim,
+            );
+            x += CRUMB_SEPARATOR;
+        }
+    }
+
+    if let Some(path) = clicked {
+        action = Some(GalleryAction::OpenDir(path));
+    } else if bar_response.clicked() {
+        *edit = Some(dir.display().to_string());
+        *select_pending = true;
+    }
+
+    action
+}
+
 impl Yuva {
     /// Open the folder view. `up` starts one folder higher than the current
     /// image's folder (the Up button).
@@ -255,8 +448,42 @@ impl Yuva {
             resume,
             scroll_request: Some(ScrollRequest::Center),
             scroll_y: 0.0,
+            path_edit: None,
+            path_select: false,
         });
 
+        ctx.request_repaint();
+    }
+
+    /// The last image of a folder went away (moved, deleted): show the folder
+    /// view instead of an empty window, so you can pick another folder.
+    pub(crate) fn open_empty_gallery(&mut self, ctx: &egui::Context, dir: &Path) {
+        if self.gallery.is_some() {
+            self.relist_gallery();
+            return;
+        }
+
+        let entries = list_gallery(dir);
+        let selected = entries
+            .iter()
+            .position(|entry| entry.kind != EntryKind::Parent)
+            .or(if entries.is_empty() { None } else { Some(0) });
+
+        tracing::info!(directory = %dir.display(), "Folder is empty, opening gallery");
+
+        self.gallery = Some(Gallery {
+            dir: dir.to_path_buf(),
+            entries,
+            selected,
+            return_to: None,
+            resume: None,
+            scroll_request: Some(ScrollRequest::Center),
+            scroll_y: 0.0,
+            path_edit: None,
+            path_select: false,
+        });
+
+        self.set_notice("No images left in this folder", NOTICE_ERROR);
         ctx.request_repaint();
     }
 
@@ -269,9 +496,9 @@ impl Yuva {
         // that isn't "..".
         let selected = previous
             .and_then(|previous| {
-                entries
-                    .iter()
-                    .position(|entry| entry.kind != EntryKind::Parent && entry.path == previous)
+                entries.iter().position(|entry| {
+                    entry.kind == EntryKind::Folder && previous.starts_with(&entry.path)
+                })
             })
             .or_else(|| {
                 entries
@@ -356,6 +583,33 @@ impl Yuva {
                 } else {
                     // open_path closes the gallery.
                     self.open_path(ctx, &path);
+                }
+            }
+            GalleryAction::GoTo(text) => {
+                // Explorer's "Copy as path" wraps the path in quotes.
+                let cleaned = text.trim().trim_matches('"').trim().to_owned();
+
+                if cleaned.is_empty() {
+                    return;
+                }
+
+                let path = PathBuf::from(&cleaned);
+
+                if path.is_dir() {
+                    let path = fs::canonicalize(&path).map(normalize_path).unwrap_or(path);
+                    self.gallery_enter_dir(ctx, &path);
+                } else if path.is_file() {
+                    if supported_image(&path) {
+                        self.open_path(ctx, &path);
+                    } else if let Some(parent) =
+                        path.parent().filter(|parent| !parent.as_os_str().is_empty())
+                    {
+                        let parent = parent.to_path_buf();
+                        self.gallery_enter_dir(ctx, &parent);
+                    }
+                } else {
+                    self.set_notice("Folder not found", NOTICE_ERROR);
+                    ctx.request_repaint();
                 }
             }
             GalleryAction::Image => self.gallery_back_to_image(ctx),
@@ -476,14 +730,13 @@ impl Yuva {
         let notice = self.notice.as_ref().map(|(text, _)| text.clone());
         let mut action: Option<GalleryAction> = None;
 
-        // Toolbar.
+        // Toolbar: Up, Refresh, Image, then the path bar.
+        let mut path_edit = gallery.path_edit.take();
+        let mut select_pending = std::mem::take(&mut gallery.path_select);
+
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-
-            if ui.button("Image").on_hover_text("Back to the image (G)").clicked() {
-                action = Some(GalleryAction::Image);
-            }
 
             let parent = gallery
                 .dir
@@ -505,18 +758,23 @@ impl Yuva {
                 action = Some(GalleryAction::Relist);
             }
 
+            if ui.button("Image").on_hover_text("Back to the image (G)").clicked() {
+                action = Some(GalleryAction::Image);
+            }
+
             if let Some(text) = &notice {
                 ui.colored_label(egui::Color32::from_rgb(240, 200, 120), text);
             }
 
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(gallery.dir.display().to_string())
-                        .color(egui::Color32::from_gray(190)),
-                )
-                .truncate(),
-            );
+            if let Some(bar_action) =
+                path_bar(ui, &gallery.dir, &mut path_edit, &mut select_pending)
+            {
+                action = Some(bar_action);
+            }
         });
+
+        gallery.path_edit = path_edit;
+        gallery.path_select = select_pending;
 
         // From here on rows touch each other.
         ui.add_space(6.0);
