@@ -6,6 +6,7 @@ title Yuva Installer
 set "INSTALL_DIR=%ProgramFiles%\Yuva"
 set "SOURCE_DIR=%~dp0"
 set "SOURCE_EXE=%SOURCE_DIR%Yuva.exe"
+set "SOURCE_DLL=%SOURCE_DIR%libmpv-2.dll"
 
 :: Request administrator privileges.
 net session >nul 2>&1
@@ -20,8 +21,13 @@ if not exist "%SOURCE_EXE%" (
     exit /b 1
 )
 
-tasklist /FI "IMAGENAME eq yuva.exe" /NH | findstr /I /X "yuva.exe" >nul
-if not errorlevel 1 (
+:: tasklist's default table has PID and memory columns, so an exact-line
+:: match never finds the process. CSV makes the exe name a stable first field.
+set "YUVA_RUNNING="
+for /f "tokens=1 delims=," %%A in ('tasklist /FI "IMAGENAME eq yuva.exe" /FO CSV /NH') do (
+    if /I "%%~A"=="yuva.exe" set "YUVA_RUNNING=1"
+)
+if defined YUVA_RUNNING (
     echo Please close yuva before installing or upgrading.
     pause
     exit /b 1
@@ -34,6 +40,15 @@ if not exist "%INSTALL_DIR%" (
 
 copy /Y "%SOURCE_EXE%" "%INSTALL_DIR%\yuva.exe" >nul
 if errorlevel 1 goto failed
+
+:: The video build needs libmpv-2.dll next to yuva.exe; the standard build does not.
+if exist "%SOURCE_DLL%" (
+    copy /Y "%SOURCE_DLL%" "%INSTALL_DIR%\libmpv-2.dll" >nul
+    if errorlevel 1 goto failed
+) else (
+    echo NOTE: libmpv-2.dll was not found beside install.bat. That is fine for the
+    echo standard build, but a video build will not start without it.
+)
 
 copy /Y "%SOURCE_DIR%install.bat" "%INSTALL_DIR%\install.bat" >nul
 if errorlevel 1 goto failed

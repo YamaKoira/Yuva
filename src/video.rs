@@ -593,6 +593,7 @@ mod real {
                     Err(error) => {
                         tracing::error!(error = %error, "Could not create video framebuffer");
                         gl.bind_texture(glow::TEXTURE_2D, None);
+                        gl.delete_texture(texture);
                         return false;
                     }
                 };
@@ -614,6 +615,8 @@ mod real {
 
                 if !complete {
                     tracing::error!("Video framebuffer is incomplete");
+                    gl.delete_framebuffer(fbo);
+                    gl.delete_texture(texture);
                     return false;
                 }
 

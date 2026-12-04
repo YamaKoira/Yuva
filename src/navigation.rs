@@ -25,8 +25,13 @@ impl Yuva {
         let scan_path = resolved.clone();
         let (scan_tx, scan_rx) = mpsc::channel();
 
+        let scan_ctx = ctx.clone();
+
         std::thread::spawn(move || {
             let _ = scan_tx.send(directory_images(&scan_path));
+            // Wake the UI so the folder list is picked up even if nothing else
+            // triggers a repaint.
+            scan_ctx.request_repaint();
         });
 
         self.open_scan = Some((resolved.clone(), scan_rx));
@@ -403,11 +408,60 @@ impl Yuva {
 
     pub(crate) fn take_open_scan(&mut self, path: &Path) -> Vec<PathBuf> {
         match self.open_scan.take() {
-            Some((scanned, rx)) if scanned == path => rx
-                .recv()
-                .unwrap_or_else(|_| directory_images(path)),
+            Some((scanned, rx)) if scanned == path => match rx.try_recv() {
+                Ok(files) => files,
+                Err(TryRecvError::Empty) => {
+                    // The image itself is ready but the folder scan is not:
+                    // show the image now and fill in the list from
+                    // poll_open_scan when the scan finishes.
+                    self.open_scan = Some((scanned, rx));
+                    vec![path.to_path_buf()]
+                }
+                Err(TryRecvError::Disconnected) => directory_images(path),
+            },
             _ => directory_images(path),
         }
+    }
+
+    /// Finish an open-time folder scan without blocking a frame.
+    pub(crate) fn poll_open_scan(&mut self, ctx: &egui::Context) {
+        // Keep the receiver until the pending image/video has been committed.
+        if self.wanted.is_some() {
+            return;
+        }
+
+        let Some((scanned, rx)) = self.open_scan.as_ref() else {
+            return;
+        };
+
+        let scanned = scanned.clone();
+        let result = match rx.try_recv() {
+            Ok(files) => Ok(files),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(()),
+        };
+
+        self.open_scan = None;
+
+        let Ok(mut files) = result else {
+            tracing::warn!(path = %scanned.display(), "Folder scan worker disconnected");
+            return;
+        };
+
+        // You may have moved on to another image while the scan ran.
+        if self.title_path.as_ref() != Some(&scanned) {
+            return;
+        }
+
+        if !files.contains(&scanned) {
+            files.push(scanned.clone());
+            sort_files(&mut files);
+        }
+
+        self.current_file = files.iter().position(|file| file == &scanned).unwrap_or(0);
+        self.files = files;
+        self.prefetch_neighbours(1);
+        ctx.request_repaint();
     }
 
     /// Rescan the current folder in the background. Called by the Refresh

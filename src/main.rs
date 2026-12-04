@@ -471,6 +471,7 @@ impl Yuva {
         self.poll_favorite(&ctx);
         self.poll_convert(&ctx);
         self.poll_scan(&ctx);
+        self.poll_open_scan(&ctx);
         self.sync_title(&ctx);
 
         if std::mem::take(&mut self.refresh_requested) {

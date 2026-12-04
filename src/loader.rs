@@ -121,7 +121,7 @@ impl Loader {
 
         self.budget = bytes;
 
-        while self.cache_bytes > self.budget && self.cache.len() > 1 {
+        while self.cache_bytes > self.budget && !self.cache.is_empty() {
             let (_, old) = self.cache.remove(0);
             self.cache_bytes = self.cache_bytes.saturating_sub(old.bytes);
         }

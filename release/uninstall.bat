@@ -19,8 +19,13 @@ if not exist "%INSTALL_DIR%\yuva.exe" (
     exit /b 1
 )
 
-tasklist /FI "IMAGENAME eq yuva.exe" /NH | findstr /I /X "yuva.exe" >nul
-if not errorlevel 1 (
+:: tasklist's default table has PID and memory columns, so an exact-line
+:: match never finds the process. CSV makes the exe name a stable first field.
+set "YUVA_RUNNING="
+for /f "tokens=1 delims=," %%A in ('tasklist /FI "IMAGENAME eq yuva.exe" /FO CSV /NH') do (
+    if /I "%%~A"=="yuva.exe" set "YUVA_RUNNING=1"
+)
+if defined YUVA_RUNNING (
     echo Please close Yuva before uninstalling.
     pause
     exit /b 1
@@ -50,6 +55,7 @@ set "CLEANUP=%TEMP%\YuvaCleanup-%RANDOM%.bat"
     echo @echo off
     echo timeout /t 2 /nobreak ^>nul
     echo del /f /q "%INSTALL_DIR%\yuva.exe"
+    echo del /f /q "%INSTALL_DIR%\libmpv-2.dll"
     echo del /f /q "%INSTALL_DIR%\install.bat"
     echo del /f /q "%INSTALL_DIR%\uninstall.bat"
     echo cd /d "%TEMP%"

@@ -1,2 +1,5 @@
 .history/
-build/
+libmpv/libmpv-2.dll
+release/yuva.exe
+release/libmpv-2.dll
+target/
