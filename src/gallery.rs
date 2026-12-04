@@ -4,6 +4,8 @@
 #[allow(unused_imports)]
 use super::*;
 
+use std::collections::HashSet;
+
 const ROW_HEIGHT: f32 = 26.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,7 +38,12 @@ pub(crate) struct Gallery {
     /// The folder being listed.
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<GalleryEntry>,
+    /// The row with the keyboard cursor.
     pub(crate) selected: Option<usize>,
+    /// Everything that is selected (files and folders, never "..").
+    pub(crate) selection: HashSet<PathBuf>,
+    /// Where Shift+click / Shift+arrows start their range.
+    pub(crate) anchor: Option<usize>,
     /// The image the Image button goes back to. Cleared as soon as you move to
     /// another folder inside the gallery (then Image opens that folder's first
     /// image instead).
@@ -51,6 +58,125 @@ pub(crate) struct Gallery {
     pub(crate) path_select: bool,
 }
 
+impl Gallery {
+    pub(crate) fn new(
+        dir: PathBuf,
+        entries: Vec<GalleryEntry>,
+        selected: Option<usize>,
+        return_to: Option<PathBuf>,
+        resume: Option<VideoResume>,
+    ) -> Self {
+        let mut gallery = Gallery {
+            dir,
+            entries,
+            selected: None,
+            selection: HashSet::new(),
+            anchor: None,
+            return_to,
+            resume,
+            scroll_request: Some(ScrollRequest::Center),
+            scroll_y: 0.0,
+            path_edit: None,
+            path_select: false,
+        };
+
+        if let Some(index) = selected {
+            gallery.select_only(index);
+        }
+
+        gallery
+    }
+
+    pub(crate) fn select_only(&mut self, index: usize) {
+        self.selection.clear();
+
+        if let Some(entry) = self.entries.get(index) {
+            if entry.kind != EntryKind::Parent {
+                self.selection.insert(entry.path.clone());
+            }
+        }
+
+        self.selected = Some(index);
+        self.anchor = Some(index);
+    }
+
+    pub(crate) fn toggle(&mut self, index: usize) {
+        if let Some(entry) = self.entries.get(index) {
+            if entry.kind != EntryKind::Parent && !self.selection.remove(&entry.path) {
+                self.selection.insert(entry.path.clone());
+            }
+        }
+
+        self.selected = Some(index);
+        self.anchor = Some(index);
+    }
+
+    /// Select from the anchor to `to`. `keep` (Ctrl+Shift) keeps what was
+    /// selected before.
+    pub(crate) fn select_range(&mut self, to: usize, keep: bool) {
+        let from = self.anchor.unwrap_or(to);
+        let (low, high) = (from.min(to), from.max(to));
+
+        if !keep {
+            self.selection.clear();
+        }
+
+        for index in low..=high {
+            if let Some(entry) = self.entries.get(index) {
+                if entry.kind != EntryKind::Parent {
+                    self.selection.insert(entry.path.clone());
+                }
+            }
+        }
+
+        self.selected = Some(to);
+    }
+
+    pub(crate) fn select_all(&mut self) {
+        self.selection = self
+            .entries
+            .iter()
+            .filter(|entry| entry.kind != EntryKind::Parent)
+            .map(|entry| entry.path.clone())
+            .collect();
+
+        if self.selected.is_none() && !self.entries.is_empty() {
+            self.selected = Some(0);
+        }
+    }
+
+    pub(crate) fn is_selected(&self, index: usize) -> bool {
+        self.entries
+            .get(index)
+            .is_some_and(|entry| self.selection.contains(&entry.path))
+    }
+
+    /// The selected rows, in list order.
+    pub(crate) fn selected_entries(&self) -> Vec<&GalleryEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| self.selection.contains(&entry.path))
+            .collect()
+    }
+
+    /// Selected files and folders.
+    pub(crate) fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selected_entries()
+            .into_iter()
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    /// Selected images and videos only.
+    pub(crate) fn selected_files(&self) -> Vec<PathBuf> {
+        self.selected_entries()
+            .into_iter()
+            .filter(|entry| matches!(entry.kind, EntryKind::Image | EntryKind::Video))
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+}
+
 pub(crate) enum GalleryAction {
     OpenDir(PathBuf),
     OpenFile(PathBuf),
@@ -58,6 +184,189 @@ pub(crate) enum GalleryAction {
     GoTo(String),
     Image,
     Relist,
+    NewInstance(PathBuf),
+    Favorite(Vec<PathBuf>),
+    Rotate(Vec<PathBuf>, bool),
+    Edit(Vec<PathBuf>),
+    Rename(PathBuf),
+    /// Files, and whether to delete for good (otherwise: to the trash).
+    Delete(Vec<PathBuf>, bool),
+    CopyPath(Vec<PathBuf>),
+    Reveal(PathBuf),
+    Properties(PathBuf),
+}
+
+/// What happened to one row this frame.
+#[derive(Clone, Copy)]
+enum RowEvent {
+    Click { command: bool, shift: bool },
+    Open,
+    Secondary,
+    DragStart,
+}
+
+/// What the right-click menu needs to know about the selection.
+struct MenuInfo {
+    /// The only selected row (or the cursor row when nothing is selected).
+    single: Option<(PathBuf, EntryKind)>,
+    /// Selected images and videos.
+    files: Vec<PathBuf>,
+    /// Selected files and folders.
+    paths: Vec<PathBuf>,
+}
+
+fn menu_info(gallery: &Gallery) -> MenuInfo {
+    let selected = gallery.selected_entries();
+
+    let files: Vec<PathBuf> = selected
+        .iter()
+        .filter(|entry| matches!(entry.kind, EntryKind::Image | EntryKind::Video))
+        .map(|entry| entry.path.clone())
+        .collect();
+
+    let paths: Vec<PathBuf> = selected.iter().map(|entry| entry.path.clone()).collect();
+
+    let single = match selected.len() {
+        1 => Some((selected[0].path.clone(), selected[0].kind)),
+        0 => gallery
+            .selected
+            .and_then(|index| gallery.entries.get(index))
+            .map(|entry| (entry.path.clone(), entry.kind)),
+        _ => None,
+    };
+
+    MenuInfo {
+        single,
+        files,
+        paths,
+    }
+}
+
+fn is_file_kind(kind: EntryKind) -> bool {
+    matches!(kind, EntryKind::Image | EntryKind::Video)
+}
+
+/// The right-click menu of the folder view.
+fn gallery_menu(ui: &mut egui::Ui, info: &MenuInfo, action: &mut Option<GalleryAction>) {
+    let count = info.files.len();
+    let with_count = |label: &str| {
+        if count > 1 {
+            format!("{label} ({count})")
+        } else {
+            label.to_owned()
+        }
+    };
+
+    if let Some((path, kind)) = &info.single {
+        if ui.button("Open").clicked() {
+            *action = Some(if is_file_kind(*kind) {
+                GalleryAction::OpenFile(path.clone())
+            } else {
+                GalleryAction::OpenDir(path.clone())
+            });
+            ui.close();
+        }
+
+        if is_file_kind(*kind) && ui.button("Open in new instance").clicked() {
+            *action = Some(GalleryAction::NewInstance(path.clone()));
+            ui.close();
+        }
+    }
+
+    if count > 0 {
+        if ui.button(with_count("Copy to favorites")).clicked() {
+            *action = Some(GalleryAction::Favorite(info.files.clone()));
+            ui.close();
+        }
+
+        ui.separator();
+
+        ui.menu_button("File operation", |ui| {
+            ui.menu_button("Rotate", |ui| {
+                if ui.button("Rotate left").clicked() {
+                    *action = Some(GalleryAction::Rotate(info.files.clone(), false));
+                    ui.close();
+                }
+
+                if ui.button("Rotate right").clicked() {
+                    *action = Some(GalleryAction::Rotate(info.files.clone(), true));
+                    ui.close();
+                }
+            });
+
+            if ui.button(with_count("Open in editor")).clicked() {
+                *action = Some(GalleryAction::Edit(info.files.clone()));
+                ui.close();
+            }
+
+            if let Some((path, kind)) = &info.single {
+                if is_file_kind(*kind) {
+                    ui.separator();
+
+                    if ui.button("Rename (F2)").clicked() {
+                        *action = Some(GalleryAction::Rename(path.clone()));
+                        ui.close();
+                    }
+                }
+            }
+
+            ui.separator();
+
+            if ui.button(with_count("Delete")).clicked() {
+                *action = Some(GalleryAction::Delete(info.files.clone(), true));
+                ui.close();
+            }
+
+            if ui.button(with_count("Move to Trash")).clicked() {
+                *action = Some(GalleryAction::Delete(info.files.clone(), false));
+                ui.close();
+            }
+        });
+    }
+
+    if !info.paths.is_empty() {
+        ui.separator();
+
+        if ui.button("Copy path").clicked() {
+            *action = Some(GalleryAction::CopyPath(info.paths.clone()));
+            ui.close();
+        }
+
+        if let Some((path, kind)) = &info.single {
+            if ui.button("Show in file manager").clicked() {
+                *action = Some(GalleryAction::Reveal(path.clone()));
+                ui.close();
+            }
+
+            if is_file_kind(*kind) && ui.button("Properties (Alt+Enter)").clicked() {
+                *action = Some(GalleryAction::Properties(path.clone()));
+                ui.close();
+            }
+        }
+    }
+}
+
+/// Select the file in Explorer (Windows) or open its folder (elsewhere).
+fn reveal_in_file_manager(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
+
+    #[cfg(not(windows))]
+    {
+        let target = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
 }
 
 fn entry_action(entry: &GalleryEntry) -> GalleryAction {
@@ -260,8 +569,9 @@ fn path_bar(
     dir: &Path,
     edit: &mut Option<String>,
     select_pending: &mut bool,
+    reserve_right: f32,
 ) -> Option<GalleryAction> {
-    let width = (ui.available_width() - 8.0).max(80.0);
+    let width = (ui.available_width() - 8.0 - reserve_right).max(80.0);
     let mut action = None;
 
     if let Some(text) = edit.as_mut() {
@@ -404,7 +714,7 @@ fn path_bar(
 
 impl Yuva {
     /// Open the folder view. `up` starts one folder higher than the current
-    /// image's folder (the Up button).
+    /// image's folder.
     pub(crate) fn open_gallery(&mut self, ctx: &egui::Context, up: bool) {
         if self.gallery.is_some() {
             return;
@@ -440,17 +750,7 @@ impl Yuva {
 
         tracing::info!(directory = %dir.display(), up, "Opening gallery");
 
-        self.gallery = Some(Gallery {
-            dir,
-            entries,
-            selected,
-            return_to: Some(current),
-            resume,
-            scroll_request: Some(ScrollRequest::Center),
-            scroll_y: 0.0,
-            path_edit: None,
-            path_select: false,
-        });
+        self.gallery = Some(Gallery::new(dir, entries, selected, Some(current), resume));
 
         ctx.request_repaint();
     }
@@ -471,17 +771,7 @@ impl Yuva {
 
         tracing::info!(directory = %dir.display(), "Folder is empty, opening gallery");
 
-        self.gallery = Some(Gallery {
-            dir: dir.to_path_buf(),
-            entries,
-            selected,
-            return_to: None,
-            resume: None,
-            scroll_request: Some(ScrollRequest::Center),
-            scroll_y: 0.0,
-            path_edit: None,
-            path_select: false,
-        });
+        self.gallery = Some(Gallery::new(dir.to_path_buf(), entries, selected, None, None));
 
         self.set_notice("No images left in this folder", NOTICE_ERROR);
         ctx.request_repaint();
@@ -492,8 +782,8 @@ impl Yuva {
         let previous = self.gallery.as_ref().map(|gallery| gallery.dir.clone());
         let entries = list_gallery(path);
 
-        // Going up: select the folder we just left. Going down: the first row
-        // that isn't "..".
+        // Going up: select the folder we just left (or the one that leads to
+        // it). Going down: the first row that isn't "..".
         let selected = previous
             .and_then(|previous| {
                 entries.iter().position(|entry| {
@@ -510,7 +800,14 @@ impl Yuva {
         if let Some(gallery) = self.gallery.as_mut() {
             gallery.dir = path.to_path_buf();
             gallery.entries = entries;
-            gallery.selected = selected;
+            gallery.selection.clear();
+            gallery.selected = None;
+            gallery.anchor = None;
+
+            if let Some(index) = selected {
+                gallery.select_only(index);
+            }
+
             gallery.return_to = None;
             gallery.scroll_request = Some(ScrollRequest::Center);
         }
@@ -520,19 +817,64 @@ impl Yuva {
 
     /// Re-read the folder being listed, keeping the selection where possible.
     pub(crate) fn relist_gallery(&mut self) {
+        self.relist_gallery_select(None);
+    }
+
+    /// Like `relist_gallery`, and selects `select` (a renamed file, say).
+    pub(crate) fn relist_gallery_select(&mut self, select: Option<PathBuf>) {
         let Some(gallery) = self.gallery.as_mut() else {
             return;
         };
 
-        let keep = gallery
+        let cursor = gallery
             .selected
             .and_then(|index| gallery.entries.get(index))
             .map(|entry| entry.path.clone());
 
         gallery.entries = list_gallery(&gallery.dir);
-        gallery.selected = keep
+
+        let existing: HashSet<PathBuf> = gallery
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        gallery.selection.retain(|path| existing.contains(path));
+
+        let cursor = match select {
+            Some(path) => {
+                gallery.selection.clear();
+                gallery.selection.insert(path.clone());
+                Some(path)
+            }
+            None => cursor,
+        };
+
+        gallery.selected = cursor
             .and_then(|path| gallery.entries.iter().position(|entry| entry.path == path))
             .or(if gallery.entries.is_empty() { None } else { Some(0) });
+        gallery.anchor = gallery.selected;
+    }
+
+    /// While files are being moved away by a drag, keep re-reading the folder.
+    fn tick_gallery_watch(&mut self, ctx: &egui::Context) {
+        let Some((next, until)) = self.gallery_watch else {
+            return;
+        };
+
+        let now = Instant::now();
+        let step = Duration::from_millis(700);
+
+        if now >= until {
+            self.gallery_watch = None;
+            self.relist_gallery();
+            self.refresh_files(ctx, false);
+        } else if now >= next {
+            self.relist_gallery();
+            self.gallery_watch = Some((now + step, until));
+            ctx.request_repaint_after(step);
+        } else {
+            ctx.request_repaint_after(next - now);
+        }
     }
 
     /// The Image button: back to the image you came from, or (after moving to
@@ -555,6 +897,8 @@ impl Yuva {
                     self.resume_video(ctx, resume);
                 }
 
+                // Files may have changed while the folder view was open.
+                self.refresh_files(ctx, false);
                 ctx.request_repaint();
             }
             Some(path) if path.exists() => self.open_path(ctx, &path),
@@ -566,6 +910,99 @@ impl Yuva {
                 }
             },
         }
+    }
+
+    /// Delete or trash files chosen in the folder view.
+    pub(crate) fn delete_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, permanent: bool) {
+        // The file of a video that was playing needs a moment to be let go of.
+        let resume_path = self
+            .gallery
+            .as_ref()
+            .and_then(|gallery| gallery.resume.as_ref())
+            .map(|resume| resume.path.clone());
+
+        let mut deleted: Vec<PathBuf> = Vec::new();
+        let mut failed = 0usize;
+
+        for path in paths {
+            let attempts = if resume_path.as_ref() == Some(&path) { 15 } else { 1 };
+            let mut result: Result<(), String> = Ok(());
+
+            for attempt in 0..attempts {
+                result = if permanent {
+                    fs::remove_file(&path).map_err(|error| error.to_string())
+                } else {
+                    trash::delete(&path).map_err(|error| error.to_string())
+                };
+
+                if result.is_ok() {
+                    break;
+                }
+
+                if attempt + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+
+            match result {
+                Ok(()) => {
+                    tracing::info!(path = %path.display(), permanent, "Deleted from gallery");
+                    self.loader.forget(&path);
+                    deleted.push(path);
+                }
+                Err(error) => {
+                    failed += 1;
+                    tracing::error!(
+                        path = %path.display(),
+                        permanent,
+                        error = %error,
+                        "Could not delete from gallery"
+                    );
+                }
+            }
+        }
+
+        // Keep the image list of the viewer honest without loading anything
+        // (or starting a video) behind the folder view.
+        if !deleted.is_empty() {
+            let removed: HashSet<&PathBuf> = deleted.iter().collect();
+            let current = self.files.get(self.current_file).cloned();
+
+            self.files.retain(|file| !removed.contains(file));
+
+            self.current_file = current
+                .and_then(|current| self.files.iter().position(|file| file == &current))
+                .unwrap_or_else(|| self.current_file.min(self.files.len().saturating_sub(1)));
+
+            if let Some(gallery) = self.gallery.as_mut() {
+                if gallery
+                    .resume
+                    .as_ref()
+                    .is_some_and(|resume| deleted.contains(&resume.path))
+                {
+                    gallery.resume = None;
+                }
+            }
+        }
+
+        self.relist_gallery();
+
+        let plural = |count: usize| if count == 1 { "file" } else { "files" };
+
+        if failed == 0 {
+            let verb = if permanent { "Deleted" } else { "Moved to Trash:" };
+            self.set_notice(
+                format!("{verb} {} {}", deleted.len(), plural(deleted.len())),
+                NOTICE_SHORT,
+            );
+        } else {
+            self.set_notice(
+                format!("Could not delete {failed} of {} files", deleted.len() + failed),
+                NOTICE_ERROR,
+            );
+        }
+
+        ctx.request_repaint();
     }
 
     pub(crate) fn apply_gallery_action(&mut self, ctx: &egui::Context, action: GalleryAction) {
@@ -617,6 +1054,48 @@ impl Yuva {
                 self.relist_gallery();
                 ctx.request_repaint();
             }
+            GalleryAction::NewInstance(path) => self.open_path_in_new_instance(&path),
+            GalleryAction::Favorite(paths) => self.request_favorite_paths(ctx, paths),
+            GalleryAction::Rotate(paths, clockwise) => {
+                self.request_rotate_paths(ctx, paths, clockwise)
+            }
+            GalleryAction::Edit(paths) => self.open_paths_in_editor(ctx, paths),
+            GalleryAction::Rename(path) => {
+                self.open_rename_path(path);
+                ctx.request_repaint();
+            }
+            GalleryAction::Delete(paths, permanent) => {
+                if paths.is_empty() {
+                    return;
+                }
+
+                if permanent {
+                    self.confirm_delete = Some(paths);
+                } else {
+                    self.delete_paths(ctx, paths, false);
+                }
+
+                ctx.request_repaint();
+            }
+            GalleryAction::CopyPath(paths) => {
+                let text = paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+
+                ctx.copy_text(text);
+                self.set_notice(
+                    if paths.len() > 1 { "Paths copied" } else { "Path copied" },
+                    NOTICE_SHORT,
+                );
+                ctx.request_repaint();
+            }
+            GalleryAction::Reveal(path) => reveal_in_file_manager(&path),
+            GalleryAction::Properties(path) => {
+                self.open_properties_path(path);
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -624,7 +1103,25 @@ impl Yuva {
     pub(crate) fn handle_gallery_keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
 
-        let (up, down, page_up, page_down, home, end, enter, back, close, settings, controls, refresh) =
+        // Combinations with modifiers first: the plain keys would match them too.
+        let (shift_up, shift_down, select_all, alt_enter, shift_delete) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
+                i.consume_key(Modifiers::SHIFT, Key::ArrowDown),
+                i.consume_key(Modifiers::COMMAND, Key::A),
+                i.consume_key(Modifiers::ALT, Key::Enter),
+                i.consume_key(Modifiers::SHIFT, Key::Delete),
+            )
+        });
+
+        // On Windows, egui-winit turns Shift+Delete into a Cut event.
+        let cut_delete = ctx.input(|i| {
+            i.modifiers.shift
+                && !i.modifiers.command
+                && i.events.iter().any(|event| matches!(event, egui::Event::Cut))
+        });
+
+        let (up, down, page_up, page_down, home, end, enter, back, close, settings) =
             ctx.input_mut(|i| {
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -637,10 +1134,18 @@ impl Yuva {
                     i.consume_key(Modifiers::NONE, Key::Backspace),
                     i.consume_key(Modifiers::NONE, Key::G),
                     i.consume_key(Modifiers::NONE, Key::S),
-                    i.consume_key(Modifiers::NONE, Key::F1),
-                    i.consume_key(Modifiers::NONE, Key::F5),
                 )
             });
+
+        let (controls, refresh, delete, insert, rename) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::F1),
+                i.consume_key(Modifiers::NONE, Key::F5),
+                i.consume_key(Modifiers::NONE, Key::Delete),
+                i.consume_key(Modifiers::NONE, Key::Insert),
+                i.consume_key(Modifiers::NONE, Key::F2),
+            )
+        });
 
         if settings {
             self.open_settings(SettingsTab::General);
@@ -654,12 +1159,16 @@ impl Yuva {
         if let Some(gallery) = self.gallery.as_mut() {
             let count = gallery.entries.len();
 
+            if select_all {
+                gallery.select_all();
+            }
+
             if count > 0 {
                 let current = gallery.selected.unwrap_or(0) as isize;
 
-                let target = if up {
+                let target = if up || shift_up {
                     Some(current - 1)
-                } else if down {
+                } else if down || shift_down {
                     Some(current + 1)
                 } else if page_up {
                     Some(current - 10)
@@ -674,7 +1183,14 @@ impl Yuva {
                 };
 
                 if let Some(target) = target {
-                    gallery.selected = Some(target.clamp(0, count as isize - 1) as usize);
+                    let target = target.clamp(0, count as isize - 1) as usize;
+
+                    if shift_up || shift_down {
+                        gallery.select_range(target, false);
+                    } else {
+                        gallery.select_only(target);
+                    }
+
                     gallery.scroll_request = Some(ScrollRequest::Visible);
                 }
 
@@ -688,6 +1204,31 @@ impl Yuva {
             if back {
                 if let Some(parent) = gallery.dir.parent().filter(|parent| !parent.as_os_str().is_empty()) {
                     action = Some(GalleryAction::OpenDir(parent.to_path_buf()));
+                }
+            }
+
+            let files = gallery.selected_files();
+            let single_file = if gallery.selection.len() == 1 && files.len() == 1 {
+                files.first().cloned()
+            } else {
+                None
+            };
+
+            if !files.is_empty() {
+                if shift_delete || cut_delete {
+                    action = Some(GalleryAction::Delete(files.clone(), true));
+                } else if delete {
+                    action = Some(GalleryAction::Delete(files.clone(), false));
+                } else if insert {
+                    action = Some(GalleryAction::Favorite(files.clone()));
+                }
+            }
+
+            if let Some(path) = single_file {
+                if rename {
+                    action = Some(GalleryAction::Rename(path.clone()));
+                } else if alt_enter {
+                    action = Some(GalleryAction::Properties(path));
                 }
             }
         }
@@ -706,8 +1247,76 @@ impl Yuva {
         ctx.request_repaint();
     }
 
-    pub(crate) fn show_gallery(&mut self, ui: &mut egui::Ui) {
+    /// Drag the selected files out of the window (Windows only, like in the
+    /// image view). Blocks until the drop is over.
+    #[cfg(windows)]
+    fn start_gallery_drag(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &mut eframe::Frame,
+        mode: drag::DragMode,
+        inside_pos: Pos2,
+        paths: Vec<PathBuf>,
+    ) {
+        tracing::debug!(count = paths.len(), mode = ?mode, "Starting native file drag from gallery");
+
+        let drop_result = Arc::new(Mutex::new(None));
+        let callback_result = Arc::clone(&drop_result);
+
+        let result = drag::start_drag(
+            frame,
+            drag::DragItem::Files(paths.clone()),
+            drag::Image::Raw(TRANSPARENT_DRAG_PREVIEW.to_vec()),
+            move |result, _cursor_position| {
+                if let Ok(mut stored) = callback_result.lock() {
+                    *stored = Some(result);
+                }
+            },
+            drag::Options {
+                mode,
+                ..Default::default()
+            },
+        );
+
+        // The native drag loop ate the button release; tell egui about it.
+        release_stuck_left_button(frame, inside_pos, ctx.pixels_per_point());
+        self.ignore_stale_primary = true;
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+
+        match result {
+            Ok(()) => {
+                let dropped = drop_result
+                    .lock()
+                    .map(|result| matches!(*result, Some(drag::DragResult::Dropped)))
+                    .unwrap_or(false);
+
+                // 1 = copy. Anything else may have moved the files away, which
+                // can take a while: keep re-reading the folder for a few seconds.
+                let effect = drag::last_drop_effect();
+
+                tracing::debug!(dropped, effect, "Gallery drag finished");
+
+                if dropped && effect != 1 {
+                    let now = Instant::now();
+                    self.gallery_watch =
+                        Some((now + Duration::from_millis(500), now + Duration::from_secs(6)));
+                } else {
+                    self.relist_gallery();
+                }
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "Could not start file drag from gallery");
+                self.set_notice("Could not start drag", NOTICE_ERROR);
+            }
+        }
+    }
+
+    pub(crate) fn show_gallery(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        self.tick_gallery_watch(&ctx);
 
         let Some(mut gallery) = self.gallery.take() else {
             return;
@@ -730,11 +1339,19 @@ impl Yuva {
         let notice = self.notice.as_ref().map(|(text, _)| text.clone());
         let mut action: Option<GalleryAction> = None;
 
-        // Toolbar: Up, Refresh, Image, then the path bar.
+        // The Image button sits in the top-right corner, exactly where the
+        // Gallery button is in the image view.
+        let image_size = measure_pill(ui.painter(), Pos2::ZERO, "Image").size();
+        let image_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 12.0 - image_size.x, rect.min.y + 12.0),
+            image_size,
+        );
+
+        // Toolbar: Up, Refresh, then the path bar.
         let mut path_edit = gallery.path_edit.take();
         let mut select_pending = std::mem::take(&mut gallery.path_select);
 
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
 
@@ -758,23 +1375,38 @@ impl Yuva {
                 action = Some(GalleryAction::Relist);
             }
 
-            if ui.button("Image").on_hover_text("Back to the image (G)").clicked() {
-                action = Some(GalleryAction::Image);
-            }
-
             if let Some(text) = &notice {
                 ui.colored_label(egui::Color32::from_rgb(240, 200, 120), text);
             }
 
-            if let Some(bar_action) =
-                path_bar(ui, &gallery.dir, &mut path_edit, &mut select_pending)
-            {
+            if let Some(bar_action) = path_bar(
+                ui,
+                &gallery.dir,
+                &mut path_edit,
+                &mut select_pending,
+                image_size.x + 24.0,
+            ) {
                 action = Some(bar_action);
             }
         });
 
         gallery.path_edit = path_edit;
         gallery.path_select = select_pending;
+
+        let image_response =
+            ui.interact(image_rect, ui.id().with("image-button"), egui::Sense::click());
+
+        {
+            let painter = ui.painter().clone();
+            let fill = egui::Color32::from_gray(if image_response.hovered() { 100 } else { 64 });
+            paint_pill(&painter, image_rect.min, "Image", fill);
+        }
+
+        if image_response.clicked() {
+            action = Some(GalleryAction::Image);
+        }
+
+        image_response.on_hover_text("Back to the image (G)");
 
         // From here on rows touch each other.
         ui.add_space(6.0);
@@ -845,19 +1477,32 @@ impl Yuva {
             area = area.vertical_scroll_offset(target);
         }
 
+        let menu = menu_info(&gallery);
+        let modifiers = ctx.input(|i| i.modifiers);
+        let mut row_event: Option<(usize, RowEvent)> = None;
+
         let output = area.show_rows(ui, ROW_HEIGHT, gallery.entries.len(), |ui, range| {
             for index in range {
                 let Some(entry) = gallery.entries.get(index) else {
                     continue;
                 };
 
-                let (row, response) = ui.allocate_exact_size(
+                let (row, _) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width(), ROW_HEIGHT),
-                    egui::Sense::click(),
+                    egui::Sense::hover(),
                 );
 
-                let fill = if gallery.selected == Some(index) {
+                // A fixed id per row, so the right-click menu stays open.
+                let response = ui.interact(
+                    row,
+                    ui.id().with(("gallery-row", index)),
+                    egui::Sense::click_and_drag(),
+                );
+
+                let fill = if gallery.selection.contains(&entry.path) {
                     egui::Color32::from_rgb(46, 72, 120)
+                } else if gallery.selected == Some(index) {
+                    egui::Color32::from_rgb(38, 50, 74)
                 } else if response.hovered() {
                     egui::Color32::from_gray(46)
                 } else if index % 2 == 1 {
@@ -928,14 +1573,91 @@ impl Yuva {
                     );
                 }
 
-                if response.clicked() {
-                    action = Some(entry_action(entry));
+                if response.double_clicked() {
+                    row_event = Some((index, RowEvent::Open));
+                } else if response.clicked() {
+                    row_event = Some((
+                        index,
+                        RowEvent::Click {
+                            command: modifiers.command,
+                            shift: modifiers.shift,
+                        },
+                    ));
+                } else if response.secondary_clicked() {
+                    row_event = Some((index, RowEvent::Secondary));
+                } else if response.drag_started_by(egui::PointerButton::Primary) {
+                    row_event = Some((index, RowEvent::DragStart));
                 }
+
+                response.context_menu(|ui| gallery_menu(ui, &menu, &mut action));
             }
         });
 
         gallery.scroll_y = output.state.offset.y;
+
+        // Selecting: click, Ctrl+click, Shift+click. Right-clicking or dragging
+        // a row that isn't selected selects just that row first, like Explorer.
+        let mut start_drag_at: Option<Pos2> = None;
+
+        if let Some((index, event)) = row_event {
+            match event {
+                RowEvent::Click { command, shift } => {
+                    if shift {
+                        gallery.select_range(index, command);
+                    } else if command {
+                        gallery.toggle(index);
+                    } else {
+                        gallery.select_only(index);
+                    }
+                }
+                RowEvent::Open => {
+                    if let Some(entry) = gallery.entries.get(index) {
+                        action = Some(entry_action(entry));
+                    }
+                }
+                RowEvent::Secondary => {
+                    if !gallery.is_selected(index) {
+                        gallery.select_only(index);
+                    }
+                }
+                RowEvent::DragStart => {
+                    if !gallery.is_selected(index) {
+                        gallery.select_only(index);
+                    }
+
+                    start_drag_at =
+                        Some(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_else(|| rect.center()));
+                }
+            }
+        }
+
         self.gallery = Some(gallery);
+
+        #[cfg(windows)]
+        {
+            if let Some(position) = start_drag_at {
+                let paths = self
+                    .gallery
+                    .as_ref()
+                    .map(|gallery| gallery.selected_paths())
+                    .unwrap_or_default();
+
+                if !paths.is_empty() {
+                    let mode = if ctx.input(|i| i.modifiers.ctrl) {
+                        drag::DragMode::Copy
+                    } else {
+                        drag::DragMode::Move
+                    };
+
+                    self.start_gallery_drag(&ctx, frame, mode, position, paths);
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = (&frame, start_drag_at);
+        }
 
         if let Some(action) = action {
             self.apply_gallery_action(&ctx, action);

@@ -4,6 +4,11 @@
 use super::*;
 
 impl Yuva {
+    /// Properties of a file chosen in the folder view (no playback details).
+    pub(crate) fn open_properties_path(&mut self, path: PathBuf) {
+        self.properties = Some(read_properties(&path, None));
+    }
+
     pub(crate) fn open_properties(&mut self) {
         let Some(path) = self.files.get(self.current_file).cloned() else {
             return;

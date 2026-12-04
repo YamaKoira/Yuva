@@ -506,6 +506,14 @@ impl Yuva {
                 return;
             }
 
+            if self.gallery.is_some() {
+                // The folder view is on screen: don't start loading (or playing)
+                // anything behind it. Coming back reloads what is needed.
+                self.current_file = target;
+                ctx.request_repaint();
+                return;
+            }
+
             self.go_to(ctx, target, 1, None);
         }
 

@@ -31,7 +31,14 @@ impl Yuva {
         });
 
         if let Some(path) = dropped_file {
-            if supported_image(&path) {
+            let from_shown_folder = self
+                .gallery
+                .as_ref()
+                .is_some_and(|gallery| path.parent() == Some(gallery.dir.as_path()));
+
+            if from_shown_folder {
+                tracing::debug!(path = %path.display(), "Ignored drop from the folder being shown");
+            } else if supported_image(&path) {
                 tracing::info!(path = %path.display(), "Image dropped onto window");
                 self.open_path(ctx, &path);
             } else {

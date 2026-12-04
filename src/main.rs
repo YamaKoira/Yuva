@@ -132,7 +132,11 @@ const CONTROLS: &[(&str, &str)] = &[
     ("G or Gallery button", "Folder view (G or Image button: back)"),
     ("Up button / Backspace", "Up one folder (in the folder view)"),
     ("Folder view: path bar", "Click a folder to jump there; click empty space to type or paste a path"),
-    ("Folder view: Up / Down / Enter", "Select / open"),
+    ("Folder view: click / Ctrl+click / Shift+click", "Select; double-click or Enter opens"),
+    ("Folder view: Up / Down / Shift+Up / Ctrl+A", "Move / extend the selection / select all"),
+    ("Folder view: drag", "Drag the selected files out (Ctrl: copy)"),
+    ("Folder view: F2 / Delete / Shift+Delete / Insert", "Rename / trash / delete / copy to favorites"),
+    ("Folder view: right-click", "Menu for the selected files"),
     ("Up or Home", "First image"),
     ("Down or End", "Last image"),
     ("Mouse wheel", "Zoom at the cursor"),
@@ -229,7 +233,7 @@ struct FavoriteTask {
 }
 
 struct RotationJob {
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     rx: Receiver<Result<(), String>>,
     started: Instant,
 }
@@ -274,6 +278,9 @@ struct Yuva {
     settings_tab: SettingsTab,
     /// The folder view; `Some` while it is on screen.
     gallery: Option<Gallery>,
+    /// (next re-read, stop) while files dragged out of the folder view may
+    /// still be moving away.
+    gallery_watch: Option<(Instant, Instant)>,
     properties: Option<FileProperties>,
     rename: Option<RenameState>,
     convert_task: Option<ConvertTask>,
@@ -308,7 +315,7 @@ struct Yuva {
     pan_offset: Vec2,
 
     /// Set while the "Are you sure?" dialog for a permanent delete is open.
-    confirm_delete: Option<PathBuf>,
+    confirm_delete: Option<Vec<PathBuf>>,
     /// After a native drag, egui may still think the button is held. Ignore
     /// primary-button dragging until a real button event arrives.
     ignore_stale_primary: bool,
@@ -365,6 +372,7 @@ impl Yuva {
             settings_open: false,
             settings_tab: SettingsTab::General,
             gallery: None,
+            gallery_watch: None,
             properties: None,
             rename: None,
             convert_task: None,
@@ -502,7 +510,7 @@ impl Yuva {
         self.apply_sort_setting(&ctx);
 
         if self.gallery.is_some() {
-            self.show_gallery(ui);
+            self.show_gallery(ui, frame);
         } else if !self.has_media() {
             self.show_empty_state(ui, &ctx);
         } else {

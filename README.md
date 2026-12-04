@@ -146,10 +146,13 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **Alt+Enter** | Show file properties |
 | **Right-click** | Open the context menu |
 | **Right-click** previous/next buttons | Previous / next folder |
-| **G** or **Gallery** button (top-right) | Folder view: a list of the folder's sub-folders, images and videos. Click a folder to open it, a file to view it. **Image** button (or G) goes back to the same image; after changing folder it opens that folder's first image |
+| **G** or **Gallery** button (top-right; the **Image** button is in the same corner) | Folder view: a list of the folder's sub-folders, images and videos. Click a folder to open it, a file to view it. **Image** button (or G) goes back to the same image; after changing folder it opens that folder's first image |
 | Folder view path bar | Click a folder name to jump back to it; click empty space in the bar to type or paste another folder (Enter goes there, Esc cancels) |
 | **Up** button / **Backspace** | In the folder view: up one folder |
-| Folder view keys | **Up / Down / PageUp / PageDown / Home / End** select, **Enter** opens, **F5** refreshes |
+| Folder view: selecting | **Click** selects, **Ctrl+click** adds or removes, **Shift+click** selects a range, **Ctrl+A** selects all; **double-click** or **Enter** opens |
+| Folder view keys | **Up / Down / PageUp / PageDown / Home / End** move (with **Shift**: extend the selection), **F2** rename, **Delete** move to trash, **Shift+Delete** delete, **Insert** copy to favorites, **Alt+Enter** properties, **F5** refresh |
+| Folder view: right-click | Menu for the selected files: open, open in new instance, copy to favorites, rotate, open in editor, rename, delete / trash, copy path, show in file manager, properties |
+| Folder view: drag | Drag the selected files out of the window (Windows). Hold **Ctrl** to copy instead of move |
 | **S** | Open Settings |
 | **F1** | Open the controls reference |
 | **Esc** or **middle-click** | Close Yuva |

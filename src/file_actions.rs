@@ -5,13 +5,17 @@ use super::*;
 
 impl Yuva {
     pub(crate) fn request_favorite(&mut self, ctx: &egui::Context) {
-        if self.favorite_task.is_some() {
-            return;
-        }
-
         let Some(source) = self.files.get(self.current_file).cloned() else {
             return;
         };
+
+        self.request_favorite_paths(ctx, vec![source]);
+    }
+
+    pub(crate) fn request_favorite_paths(&mut self, ctx: &egui::Context, sources: Vec<PathBuf>) {
+        if self.favorite_task.is_some() || sources.is_empty() {
+            return;
+        }
 
         let directory = self.settings.favorites_dir.trim().to_owned();
 
@@ -23,17 +27,33 @@ impl Yuva {
         }
 
         tracing::info!(
-            path = %source.display(),
+            count = sources.len(),
             favorites = %directory,
-            "Copying image to favorites"
+            "Copying to favorites"
         );
 
         let (tx, rx) = mpsc::channel();
         let thread_ctx = ctx.clone();
 
         std::thread::spawn(move || {
-            let result = copy_to_favorites_dir(&source, Path::new(&directory))
-                .map_err(|error| error.to_string());
+            let mut copied_any = false;
+            let mut result: Result<FavoriteOutcome, String> = Ok(FavoriteOutcome::AlreadyThere);
+
+            for source in &sources {
+                match copy_to_favorites_dir(source, Path::new(&directory)) {
+                    Ok(FavoriteOutcome::Copied) => copied_any = true,
+                    Ok(FavoriteOutcome::AlreadyThere) => {}
+                    Err(error) => {
+                        result = Err(error.to_string());
+                        break;
+                    }
+                }
+            }
+
+            if result.is_ok() && copied_any {
+                result = Ok(FavoriteOutcome::Copied);
+            }
+
             let _ = tx.send(result);
             thread_ctx.request_repaint();
         });
@@ -200,6 +220,10 @@ impl Yuva {
             return;
         };
 
+        self.open_rename_path(path);
+    }
+
+    pub(crate) fn open_rename_path(&mut self, path: PathBuf) {
         let stem = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -259,8 +283,16 @@ impl Yuva {
             return Err("A file with that name already exists".to_owned());
         }
 
-        // A playing video keeps its file open, which blocks the rename.
-        let mut video_resume = self.release_video();
+        let old_current = self.files.get(self.current_file).cloned();
+        let was_current = old_current.as_ref() == Some(&state.path);
+
+        // A playing video keeps its file open, which blocks the rename (in the
+        // folder view it was already let go of).
+        let mut video_resume = if self.gallery.is_some() {
+            None
+        } else {
+            self.release_video()
+        };
 
         if let Err(error) = fs::rename(&state.path, &new_path) {
             if let Some(resume) = video_resume {
@@ -287,11 +319,32 @@ impl Yuva {
 
         sort_files(&mut self.files);
 
-        if let Some(index) = self.files.iter().position(|file| file == &new_path) {
-            self.current_file = index;
+        if was_current {
+            if let Some(index) = self.files.iter().position(|file| file == &new_path) {
+                self.current_file = index;
+            }
+
+            self.title_path = Some(new_path.clone());
+        } else if let Some(current) = old_current {
+            // Sorting may have moved the image on screen.
+            if let Some(index) = self.files.iter().position(|file| file == &current) {
+                self.current_file = index;
+            }
         }
 
-        self.title_path = Some(new_path.clone());
+        if let Some(gallery) = self.gallery.as_mut() {
+            if gallery.return_to.as_ref() == Some(&state.path) {
+                gallery.return_to = Some(new_path.clone());
+            }
+
+            if let Some(resume) = gallery.resume.as_mut() {
+                if resume.path == state.path {
+                    resume.path = new_path.clone();
+                }
+            }
+        }
+
+        self.relist_gallery_select(Some(new_path.clone()));
 
         if let Some(resume) = video_resume.as_mut() {
             resume.path = new_path.clone();
@@ -424,44 +477,110 @@ impl Yuva {
         ctx.request_repaint();
     }
 
+    /// Several files at once (folder view): images go to the image editor,
+    /// videos to the video editor.
+    pub(crate) fn open_paths_in_editor(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let (videos, images): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|path| video::is_video_path(path));
+
+        for (group, video) in [(images, false), (videos, true)] {
+            if group.is_empty() {
+                continue;
+            }
+
+            let editor = if video {
+                self.settings.video_editor.trim().to_owned()
+            } else {
+                self.settings.image_editor.trim().to_owned()
+            };
+
+            if editor.is_empty() {
+                self.open_settings(SettingsTab::General);
+                self.set_notice(
+                    if video {
+                        "Set a video editor in Settings first"
+                    } else {
+                        "Set an image editor in Settings first"
+                    },
+                    NOTICE_ERROR,
+                );
+                ctx.request_repaint();
+                return;
+            }
+
+            tracing::info!(editor = %editor, count = group.len(), "Opening in editor");
+
+            match std::process::Command::new(&editor).args(&group).spawn() {
+                Ok(_) => self.set_notice("Opened in editor", NOTICE_SHORT),
+                Err(error) => {
+                    tracing::error!(editor = %editor, error = %error, "Could not start the editor");
+                    self.set_notice("Could not start the editor", NOTICE_ERROR);
+                }
+            }
+        }
+
+        ctx.request_repaint();
+    }
+
     // ----- video --------------------------------------------------------------
 
     /// Rotate the current image by 90 degrees and save it to the file.
     pub(crate) fn request_rotate(&mut self, ctx: &egui::Context, clockwise: bool) {
-        if self.rotation.is_some() {
-            return;
-        }
-
         let Some(path) = self.files.get(self.current_file).cloned() else {
             return;
         };
 
-        let supported = matches!(
-            sniff_format(&path),
-            Ok(image::ImageFormat::Jpeg | image::ImageFormat::Png)
-        );
+        self.request_rotate_paths(ctx, vec![path], clockwise);
+    }
 
-        if !supported {
+    /// Rotate several files (the folder view can pick more than one).
+    pub(crate) fn request_rotate_paths(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<PathBuf>,
+        clockwise: bool,
+    ) {
+        if self.rotation.is_some() {
+            return;
+        }
+
+        let supported: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| {
+                matches!(
+                    sniff_format(path),
+                    Ok(image::ImageFormat::Jpeg | image::ImageFormat::Png)
+                )
+            })
+            .collect();
+
+        if supported.is_empty() {
             self.set_notice("Rotation is only saved for JPEG and PNG", NOTICE_ERROR);
             ctx.request_repaint();
             return;
         }
 
-        tracing::info!(path = %path.display(), clockwise, "Rotating image");
+        tracing::info!(count = supported.len(), clockwise, "Rotating images");
 
         let (tx, rx) = mpsc::channel();
-        let thread_path = path.clone();
+        let thread_paths = supported.clone();
         let thread_ctx = ctx.clone();
 
         std::thread::spawn(move || {
-            let result =
-                rotate_file_on_disk(&thread_path, clockwise).map_err(|error| error.to_string());
+            let mut result: Result<(), String> = Ok(());
+
+            for path in &thread_paths {
+                if let Err(error) = rotate_file_on_disk(path, clockwise) {
+                    result = Err(error.to_string());
+                }
+            }
+
             let _ = tx.send(result);
             thread_ctx.request_repaint();
         });
 
         self.rotation = Some(RotationJob {
-            path,
+            paths: supported,
             rx,
             started: Instant::now(),
         });
@@ -485,21 +604,28 @@ impl Yuva {
 
         match outcome {
             Ok(()) => {
-                tracing::info!(path = %job.path.display(), "Rotation saved");
-                self.loader.forget(&job.path);
+                tracing::info!(count = job.paths.len(), "Rotation saved");
 
-                // Reload from disk if it is still the image on screen.
-                let index = self.files.iter().position(|file| file == &job.path);
+                for path in &job.paths {
+                    self.loader.forget(path);
 
-                if let Some(index) = index {
-                    if index == self.current_file && self.wanted.is_none() {
-                        self.go_to(ctx, index, 1, Some("Rotated"));
+                    // Reload from disk if it is still the image on screen.
+                    let index = self.files.iter().position(|file| file == path);
+
+                    if let Some(index) = index {
+                        if index == self.current_file && self.wanted.is_none() {
+                            self.go_to(ctx, index, 1, Some("Rotated"));
+                        }
                     }
+                }
+
+                if self.gallery.is_some() {
+                    self.set_notice("Rotated", NOTICE_SHORT);
                 }
             }
             Err(error) => {
                 tracing::error!(
-                    path = %job.path.display(),
+                    count = job.paths.len(),
                     error = %error,
                     "Could not rotate image"
                 );
@@ -615,7 +741,7 @@ impl Yuva {
         };
 
         if permanent {
-            self.confirm_delete = Some(path);
+            self.confirm_delete = Some(vec![path]);
             ctx.request_repaint();
         } else {
             self.delete_file(ctx, path, false);
@@ -669,10 +795,12 @@ impl Yuva {
     }
 
     pub(crate) fn open_in_new_instance(&self) {
-        let Some(path) = self.files.get(self.current_file) else {
-            return;
-        };
+        if let Some(path) = self.files.get(self.current_file) {
+            self.open_path_in_new_instance(path);
+        }
+    }
 
+    pub(crate) fn open_path_in_new_instance(&self, path: &Path) {
         match std::env::current_exe() {
             Ok(exe) => {
                 tracing::info!(path = %path.display(), "Starting another Yuva instance");
@@ -694,7 +822,7 @@ impl Yuva {
     // ----- input ------------------------------------------------------------
 
     pub(crate) fn show_delete_dialog(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.confirm_delete.clone() else {
+        let Some(paths) = self.confirm_delete.clone() else {
             return;
         };
 
@@ -706,7 +834,11 @@ impl Yuva {
             .default_width(320.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(format!("Permanently delete \"{}\"?", file_name(&path)));
+                if let [only] = paths.as_slice() {
+                    ui.label(format!("Permanently delete \"{}\"?", file_name(only)));
+                } else {
+                    ui.label(format!("Permanently delete {} files?", paths.len()));
+                }
                 ui.label("This cannot be undone.");
                 ui.add_space(8.0);
 
@@ -728,7 +860,14 @@ impl Yuva {
         match decision {
             Some(true) => {
                 self.confirm_delete = None;
-                self.delete_file(ctx, path, true);
+
+                if self.gallery.is_some() {
+                    self.delete_paths(ctx, paths, true);
+                } else {
+                    for path in paths {
+                        self.delete_file(ctx, path, true);
+                    }
+                }
             }
             Some(false) => {
                 self.confirm_delete = None;
