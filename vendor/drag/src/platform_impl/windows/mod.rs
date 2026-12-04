@@ -71,6 +71,9 @@ impl DropSource {
 #[allow(non_snake_case)]
 impl IDropSource_Impl for DropSource {
     fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
+        // YUVA PATCH: right-click toggles copy/move (see the toggle module).
+        toggle::query(grfkeystate.0);
+
         if fescapepressed.as_bool() {
             DRAGDROP_S_CANCEL
         } else if (grfkeystate & MK_LBUTTON) == MODIFIERKEYS_FLAGS(0) {
@@ -80,7 +83,9 @@ impl IDropSource_Impl for DropSource {
         }
     }
 
-    fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> HRESULT {
+    fn GiveFeedback(&self, dweffect: DROPEFFECT) -> HRESULT {
+        // YUVA PATCH: remember what the target would do on its own.
+        toggle::feedback(dweffect.0);
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
@@ -241,6 +246,10 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
                 let data_object: IDataObject =
                     get_file_data_object(&paths).ok_or(crate::Error::FailedToStartDrag)?;
                 let drop_source: IDropSource = DropSource::new().into();
+
+                // YUVA PATCH: reset the toggle; the guard undoes any key tweak.
+                toggle::begin();
+                let _toggle_guard = toggle::Guard;
 
                 unsafe {
                     if let Some(drag_image) = get_drag_image(image) {
@@ -443,5 +452,194 @@ fn get_file_item_id(path: &Path) -> *mut Common::ITEMIDLIST {
     unsafe {
         let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(once(0)).collect();
         windows::Win32::UI::Shell::ILCreateFromPathW(PCWSTR::from_raw(wide_path.as_ptr()))
+    }
+}
+
+// YUVA PATCH: right-click copy/move toggle while dragging.
+//
+// The drop source cannot choose the effect itself: Explorer picks it from the
+// Ctrl/Shift state it is handed (Ctrl = copy, Shift = move). So a right-click
+// "flips" what Explorer would do by faking the opposite modifier:
+//   natural copy        -> forced move (Shift)
+//   natural move/unknown -> forced copy (Ctrl)
+// A second right-click returns to Explorer's own choice.
+// Mode 1 edits this thread's keyboard-state table; mode 2 injects a real key.
+mod toggle {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        keybd_event, GetAsyncKeyState, GetKeyboardState, SetKeyboardState, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP,
+    };
+
+    const MK_RBUTTON_BIT: u32 = 0x0002;
+    const EFFECT_COPY: u32 = 1;
+
+    const VK_SHIFT: u8 = 0x10;
+    const VK_CONTROL: u8 = 0x11;
+    const SHIFT_KEYS: [u8; 3] = [0x10, 0xA0, 0xA1];
+    const CTRL_KEYS: [u8; 3] = [0x11, 0xA2, 0xA3];
+
+    static RBUTTON_WAS_DOWN: AtomicBool = AtomicBool::new(false);
+    static LAST_EFFECT: AtomicU32 = AtomicU32::new(0);
+    // 0 = none, 1 = force copy (Ctrl), 2 = force move (Shift).
+    static FORCE: AtomicU32 = AtomicU32::new(0);
+    // Which key mode 2 is holding down: 0 = none, 1 = Ctrl, 2 = Shift.
+    static INJECTED: AtomicU32 = AtomicU32::new(0);
+    static EDITED: AtomicBool = AtomicBool::new(false);
+
+    pub(super) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            end();
+        }
+    }
+
+    pub(super) fn begin() {
+        RBUTTON_WAS_DOWN.store(false, Relaxed);
+        LAST_EFFECT.store(0, Relaxed);
+        FORCE.store(0, Relaxed);
+        INJECTED.store(0, Relaxed);
+        EDITED.store(false, Relaxed);
+    }
+
+    fn end() {
+        FORCE.store(0, Relaxed);
+        RBUTTON_WAS_DOWN.store(false, Relaxed);
+        release();
+    }
+
+    /// What the target chose on its own (only while we are not forcing).
+    pub(super) fn feedback(effect: u32) {
+        if FORCE.load(Relaxed) == 0 {
+            LAST_EFFECT.store(effect & 3, Relaxed);
+        }
+    }
+
+    /// Called on every QueryContinueDrag with the current button state.
+    pub(super) fn query(keys: u32) {
+        let mode = crate::toggle_mode();
+
+        if mode == 0 {
+            return;
+        }
+
+        let down = keys & MK_RBUTTON_BIT != 0;
+        let was_down = RBUTTON_WAS_DOWN.swap(down, Relaxed);
+
+        if down && !was_down {
+            let next = if FORCE.load(Relaxed) != 0 {
+                0
+            } else if LAST_EFFECT.load(Relaxed) == EFFECT_COPY {
+                2
+            } else {
+                1
+            };
+
+            FORCE.store(next, Relaxed);
+        }
+
+        match FORCE.load(Relaxed) {
+            1 => apply(mode, true, false),
+            2 => apply(mode, false, true),
+            _ => release(),
+        }
+    }
+
+    fn async_down(vk: u8) -> bool {
+        unsafe { GetAsyncKeyState(vk as i32) < 0 }
+    }
+
+    fn set_bits(state: &mut [u8; 256], keys: &[u8; 3], on: bool) {
+        for &vk in keys {
+            if on {
+                state[vk as usize] |= 0x80;
+            } else {
+                state[vk as usize] &= !0x80;
+            }
+        }
+    }
+
+    fn apply(mode: u8, want_ctrl: bool, want_shift: bool) {
+        if mode == 1 {
+            // Mode 1: edit this thread's keyboard-state table.
+            unsafe {
+                let mut state = [0u8; 256];
+
+                if GetKeyboardState(&mut state).is_ok() {
+                    set_bits(&mut state, &CTRL_KEYS, want_ctrl);
+                    set_bits(&mut state, &SHIFT_KEYS, want_shift);
+                    let _ = SetKeyboardState(&state);
+                    EDITED.store(true, Relaxed);
+                }
+            }
+
+            return;
+        }
+
+        // Mode 2: hold down a real Ctrl or Shift key.
+        let (code, vk, other) = if want_ctrl {
+            (1, VK_CONTROL, VK_SHIFT)
+        } else {
+            (2, VK_SHIFT, VK_CONTROL)
+        };
+
+        if INJECTED.load(Relaxed) == code {
+            return;
+        }
+
+        // Let go of the other key if we were holding it.
+        release_injected();
+
+        // Never fight a key you are physically holding (Ctrl+Shift would make
+        // Explorer create a shortcut).
+        if async_down(other) || async_down(vk) {
+            return;
+        }
+
+        unsafe {
+            keybd_event(vk, 0, KEYBD_EVENT_FLAGS(0), 0);
+        }
+
+        INJECTED.store(code, Relaxed);
+    }
+
+    fn release_injected() {
+        let vk = match INJECTED.swap(0, Relaxed) {
+            1 => VK_CONTROL,
+            2 => VK_SHIFT,
+            _ => return,
+        };
+
+        unsafe {
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+
+    /// Undo whatever we did to the keyboard state.
+    fn release() {
+        release_injected();
+
+        if EDITED.swap(false, Relaxed) {
+            unsafe {
+                let mut state = [0u8; 256];
+
+                if GetKeyboardState(&mut state).is_ok() {
+                    set_bits(&mut state, &CTRL_KEYS, false);
+                    set_bits(&mut state, &SHIFT_KEYS, false);
+
+                    // Put back what is really held down.
+                    for keys in [&CTRL_KEYS, &SHIFT_KEYS] {
+                        for &vk in keys.iter() {
+                            if async_down(vk) {
+                                state[vk as usize] |= 0x80;
+                            }
+                        }
+                    }
+
+                    let _ = SetKeyboardState(&state);
+                }
+            }
+        }
     }
 }

@@ -22,6 +22,28 @@ pub(crate) enum SortBy {
     FileType,
 }
 
+/// Right-click while dragging a file out toggles copy / move (Windows).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DragToggle {
+    Off,
+    /// Edit the drag thread's keyboard-state table.
+    #[default]
+    ThreadState,
+    /// Hold down a real Ctrl or Shift key.
+    KeyInjection,
+}
+
+impl DragToggle {
+    /// The value the `drag` crate expects.
+    pub(crate) fn drag_mode(self) -> u8 {
+        match self {
+            DragToggle::Off => 0,
+            DragToggle::ThreadState => 1,
+            DragToggle::KeyInjection => 2,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub(crate) struct Settings {
@@ -31,6 +53,8 @@ pub(crate) struct Settings {
     pub(crate) favorites_dir: String,
     pub(crate) wrap_around: bool,
     pub(crate) sort_by: SortBy,
+    /// Right-click while dragging toggles copy / move.
+    pub(crate) drag_toggle: DragToggle,
     pub(crate) video_loop: bool,
     /// Remembers the last mute state, so "start muted" is just that.
     pub(crate) video_muted: bool,
@@ -61,6 +85,7 @@ impl Default for Settings {
             favorites_dir: String::new(),
             wrap_around: true,
             sort_by: SortBy::Filename,
+            drag_toggle: DragToggle::ThreadState,
             video_loop: true,
             video_muted: false,
             video_volume: 70.0,

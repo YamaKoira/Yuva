@@ -1263,6 +1263,8 @@ impl Yuva {
         let drop_result = Arc::new(Mutex::new(None));
         let callback_result = Arc::clone(&drop_result);
 
+        drag::set_toggle_mode(self.settings.drag_toggle.drag_mode());
+
         let result = drag::start_drag(
             frame,
             drag::DragItem::Files(paths.clone()),

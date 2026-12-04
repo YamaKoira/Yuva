@@ -205,6 +205,8 @@ impl Yuva {
         // moving it. Let go of it for the duration of the drag.
         let video_resume = self.release_video();
 
+        drag::set_toggle_mode(self.settings.drag_toggle.drag_mode());
+
         // On Windows this blocks until the drop finishes or is cancelled.
         let result = drag::start_drag(
             frame,

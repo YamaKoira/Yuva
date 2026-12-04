@@ -238,6 +238,29 @@ impl Yuva {
                             ui.radio_value(&mut self.settings.sort_by, SortBy::FileType, "File type");
                         });
 
+                        #[cfg(windows)]
+                        {
+                            ui.add_space(8.0);
+                            ui.strong("Dragging out");
+                            ui.label("Right-click while dragging toggles copy / move:");
+
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut self.settings.drag_toggle, DragToggle::Off, "Off");
+                                ui.radio_value(
+                                    &mut self.settings.drag_toggle,
+                                    DragToggle::ThreadState,
+                                    "Thread state",
+                                );
+                                ui.radio_value(
+                                    &mut self.settings.drag_toggle,
+                                    DragToggle::KeyInjection,
+                                    "Key injection",
+                                );
+                            });
+
+                            ui.small("If the toggle does nothing, try Key injection.");
+                        }
+
                         if video::ENABLED {
                             ui.add_space(8.0);
                             ui.strong("Video");

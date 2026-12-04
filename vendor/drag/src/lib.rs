@@ -130,6 +130,19 @@ pub(crate) fn set_last_drop_effect(effect: u32) {
     LAST_DROP_EFFECT.store(effect, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// YUVA PATCH: right-click copy/move toggle while dragging (Windows only).
+/// 0 = off, 1 = edit the drag thread's keyboard state, 2 = inject a key press.
+static TOGGLE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_toggle_mode(mode: u8) {
+    TOGGLE_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[allow(dead_code)]
+pub(crate) fn toggle_mode() -> u8 {
+    TOGGLE_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub type DataProvider = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
 
 /// Item to be dragged.
