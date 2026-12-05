@@ -107,7 +107,7 @@ pub(crate) enum EditRemove {
 }
 
 /// The Editor's options, remembered between runs (kept in Settings).
-#[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct EditorOptions {
     pub(crate) format: EditFormat,
@@ -117,6 +117,23 @@ pub(crate) struct EditorOptions {
     pub(crate) open_when_done: bool,
     pub(crate) remove: EditRemove,
     pub(crate) preview: bool,
+    /// Put the finished file on the clipboard (the Discord copy with dc).
+    pub(crate) copy_result: bool,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            format: EditFormat::Same,
+            h265: false,
+            dc: false,
+            new_folder: false,
+            open_when_done: false,
+            remove: EditRemove::Keep,
+            preview: false,
+            copy_result: true,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -137,6 +154,7 @@ struct EditorJob {
     cancelled: Arc<AtomicBool>,
     source: PathBuf,
     remove: EditRemove,
+    copy: bool,
     /// Length of the clip being cut, in seconds.
     length: f64,
     /// How far ffmpeg has got in the current pass, in seconds.
@@ -181,6 +199,9 @@ pub(crate) struct EditorState {
     remove: EditRemove,
     /// Loop the selection while the window is open.
     preview: bool,
+    copy_result: bool,
+    /// A clipboard copy in progress: (file name, result).
+    copy_task: Option<(String, Receiver<Result<(), String>>)>,
     /// When the loop preview last jumped back to the start.
     last_loop_seek: Option<Instant>,
     job: Option<EditorJob>,
@@ -203,6 +224,8 @@ impl Default for EditorState {
             open_when_done: false,
             remove: EditRemove::Keep,
             preview: false,
+            copy_result: true,
+            copy_task: None,
             last_loop_seek: None,
             job: None,
         }
@@ -220,6 +243,7 @@ impl EditorState {
             open_when_done: options.open_when_done,
             remove: options.remove,
             preview: options.preview,
+            copy_result: options.copy_result,
             ..Self::default()
         }
     }
@@ -239,6 +263,7 @@ impl EditorState {
                 self.remove
             },
             preview: self.preview,
+            copy_result: self.copy_result,
         }
     }
 
@@ -688,6 +713,95 @@ fn run_yut(
 }
 
 // ---------------------------------------------------------------------------
+// The clipboard
+// ---------------------------------------------------------------------------
+
+/// Put the file on the clipboard like Ctrl+C in Explorer, so it can be pasted
+/// into a chat or a folder.
+#[cfg(windows)]
+fn copy_file_to_clipboard(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    // Inside PowerShell single quotes every kind of single quote (the curly
+    // ones too) is doubled.
+    let mut literal = String::new();
+
+    for character in path.to_string_lossy().chars() {
+        literal.push(character);
+
+        if matches!(character, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            literal.push(character);
+        }
+    }
+
+    let status = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Set-Clipboard -LiteralPath '{literal}'"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|error| format!("Could not run PowerShell: {error}"))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err("PowerShell could not copy the file".to_owned())
+    }
+}
+
+/// Best effort on Linux: hand a file:// link to wl-copy (Wayland) or xclip.
+#[cfg(not(windows))]
+fn copy_file_to_clipboard(path: &Path) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut uri = String::from("file://");
+
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~/".contains(&byte) {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let program = if wayland { "wl-copy" } else { "xclip" };
+    let mut command = Command::new(program);
+
+    if wayland {
+        command.args(["--type", "text/uri-list"]);
+    } else {
+        command.args(["-selection", "clipboard", "-t", "text/uri-list"]);
+    }
+
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Could not run {program}: {error}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(format!("{uri}\r\n").as_bytes())
+            .map_err(|error| error.to_string())?;
+    }
+
+    // The program keeps serving the clipboard in the background.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // The window
 // ---------------------------------------------------------------------------
 
@@ -784,6 +898,20 @@ impl Yuva {
         self.editor.last_loop_seek = Some(Instant::now());
     }
 
+    /// Copy a file to the clipboard without holding up the window.
+    fn start_clipboard_copy(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let name = file_name(&path);
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let _ = tx.send(copy_file_to_clipboard(&path));
+            thread_ctx.request_repaint();
+        });
+
+        self.editor.copy_task = Some((name, rx));
+    }
+
     fn start_editor_job(&mut self, ctx: &egui::Context) {
         if self.editor.job.as_ref().is_some_and(|job| job.running()) {
             return;
@@ -842,6 +970,7 @@ impl Yuva {
             cancelled,
             source,
             remove: self.editor.remove,
+            copy: self.editor.copy_result,
             length: (end - start).max(MIN_CLIP),
             progress: 0.0,
             stats: String::new(),
@@ -856,6 +985,27 @@ impl Yuva {
 
     /// Collect what the running Yut has printed, and finish up when it ends.
     pub(crate) fn poll_editor_job(&mut self, ctx: &egui::Context) {
+        if let Some((name, rx)) = self.editor.copy_task.as_ref() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let message = format!("Copied to clipboard: {name}");
+                    self.editor.copy_task = None;
+
+                    match result {
+                        Ok(()) => self.set_notice(message, NOTICE_SHORT),
+                        Err(error) => {
+                            tracing::error!(error = %error, "Could not copy to the clipboard");
+                            self.set_notice("Could not copy to the clipboard", NOTICE_ERROR);
+                        }
+                    }
+
+                    ctx.request_repaint();
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.editor.copy_task = None,
+            }
+        }
+
         let outcome = {
             let Some(job) = self.editor.job.as_mut().filter(|job| job.running()) else {
                 return;
@@ -907,10 +1057,16 @@ impl Yuva {
                 Err(error) => error.clone(),
             });
 
-            (job.source.clone(), job.remove, job.created.clone(), outcome)
+            (
+                job.source.clone(),
+                job.remove,
+                job.copy,
+                job.created.clone(),
+                outcome,
+            )
         };
 
-        let (source, remove, created, result) = outcome;
+        let (source, remove, copy, created, result) = outcome;
 
         match result {
             Ok(()) => {
@@ -929,6 +1085,14 @@ impl Yuva {
 
                 self.refresh_files(ctx, false);
                 self.set_notice(format!("Cut: {name}"), NOTICE_SHORT);
+
+                // The last file Yut created is the finished one: the cut, or
+                // with dc the Discord-sized copy.
+                if copy {
+                    if let Some(path) = created.filter(|path| path.is_file()) {
+                        self.start_clipboard_copy(ctx, path);
+                    }
+                }
             }
             Err(error) => {
                 tracing::error!(error = %error, "Yut failed");
@@ -1079,6 +1243,10 @@ impl Yuva {
                 ui.checkbox(&mut editor.dc, "Also make a Discord-sized copy (about 19 MB)");
                 ui.checkbox(&mut editor.new_folder, "Put the results in a \"cut\" folder");
                 ui.checkbox(&mut editor.open_when_done, "Open the result when it is done");
+                ui.checkbox(
+                    &mut editor.copy_result,
+                    "Copy the result to the clipboard (the Discord copy with dc)",
+                );
 
                 ui.horizontal(|ui| {
                     ui.label("Original:");
