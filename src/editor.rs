@@ -1,5 +1,5 @@
 //! The Editor window: cut a clip out of the video on screen with Yut, a
-//! separate command line tool (https://github.com/yamakoira/yut).
+//! separate command line tool (https://github.com/YamaKoira/Yut).
 //!
 //! The start and end are chosen on the video seek bar (drag the two handles,
 //! or press [ and ] at the playhead). The options and the progress live in a

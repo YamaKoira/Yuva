@@ -1,5 +1,5 @@
 # Lets the linker find mpv.lib in the libmpv folder.
-# Only matters for `--features video` builds (see build-video.bat).
+# Needed for the video playback build (see libmpv/README.txt and build.bat).
 #
 # target-cpu=x86-64-v3 lets the compiler use AVX2 (any PC from about 2015 on),
 # which speeds up the image conversion loops. If a build ever has to run on an

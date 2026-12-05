@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Builds Yuva (images only, no libmpv needed). Use build-video.sh for video.
+# Builds Yuva (video playback needs libmpv; see libmpv/README.txt).
 # Extra arguments go straight to cargo, e.g. ./build.sh --locked
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
 
-# Read the version from Cargo.toml so the banner never goes stale.
 VER=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f 2)
 
 echo "========================================"
@@ -25,6 +24,25 @@ if ! command -v cc >/dev/null 2>&1; then
     exit 1
 fi
 
+# The linker needs libmpv.so. On Arch the "mpv" package provides it. Other
+# distros ship it separately (Debian/Ubuntu: libmpv-dev, Fedora: mpv-devel).
+have_libmpv() {
+    if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists mpv; then
+        return 0
+    fi
+    if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q 'libmpv\.so'; then
+        return 0
+    fi
+    return 1
+}
+
+if ! have_libmpv; then
+    echo "ERROR: libmpv was not found." >&2
+    echo "Install it: sudo pacman -S mpv" >&2
+    echo "See libmpv/README.txt for other distributions." >&2
+    exit 1
+fi
+
 echo "Building release version..."
 echo
 
@@ -37,4 +55,5 @@ fi
 echo
 echo "BUILD SUCCESSFUL"
 echo "Output: $PWD/target/release/yuva"
+echo "libmpv is linked dynamically; there is nothing to copy next to it."
 echo "Install it with: release/install.sh"

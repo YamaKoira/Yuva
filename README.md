@@ -2,7 +2,7 @@
 
 **A file-first image viewer for Windows and Linux.**
 
-Yuva is a lightweight desktop image viewer built around a simple idea: when you open a picture, you should still be able to work with the *file itself*. View images, move through a folder, then drag the file straight out of Yuva into Explorer or another application instead of having the image trapped inside the viewer.
+Yuva is a lightweight desktop image viewer built around a simple idea: when you open a picture, you should still be able to work with the *file itself*. View images and videos, move through a folder, then drag the file straight out of Yuva into Explorer or another application instead of having the image trapped inside the viewer.
 
 Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui) for its interface.
 
@@ -19,7 +19,8 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 - **Adjustable background.** Choose a solid background colour or a checkerboard for transparency.
 - **Open in an editor.** Configure an image editor and launch the current file in it.
 - **Persistent settings.** Yuva remembers its settings between runs.
-- **Optional video playback.** A separate build configuration adds playback through libmpv; it is not included in the standard build.
+- **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off.
+- **Optional clip cutting.** Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line video cutter: an Editor window turns the video seek bar into a start/end selector. Yuva works fully without it (see below).
 
 ## Supported image formats
 
@@ -47,7 +48,7 @@ Tested target is Arch Linux; other distributions should work too. You need Rust 
 ./build.sh
 ```
 
-The executable is created at `target/release/yuva`. For video playback install libmpv (on Arch it comes with `sudo pacman -S mpv`) and run `./build-video.sh` instead. libmpv is linked dynamically, so there is nothing to copy next to the executable.
+You also need libmpv for video playback (on Arch it comes with `sudo pacman -S mpv`; `libmpv/README.txt` lists other distributions). The executable is created at `target/release/yuva`. libmpv is linked dynamically, so there is nothing to copy next to it.
 
 To install for your user (menu entry, icon, `~/.local/bin/yuva`), run `release/install.sh`; add `--set-default` to make Yuva the default viewer for its image types. `release/uninstall.sh` removes it again.
 
@@ -61,20 +62,20 @@ Notes for Linux:
 
 ### Windows build
 
-The repository includes Windows batch scripts. The normal build does **not** require libmpv.
+The repository includes Windows batch scripts. Video playback needs libmpv, so before the first build follow [`libmpv/README.txt`](libmpv/README.txt) once to prepare `libmpv-2.dll` and `mpv.lib`.
 
 1. Install Rust using [rustup](https://rustup.rs/). On Windows, install the required Microsoft C++ build tools if your Rust toolchain requests them.
 2. Clone or download this repository.
 3. Open the project directory.
 4. Run `build.bat`.
 
-The script runs `cargo build --release`. The executable is created at:
+The script runs `cargo build --release` and copies `libmpv-2.dll` next to the executable. The executable is created at:
 
 ```text
 target\release\yuva.exe
 ```
 
-You can also build from a terminal in the project directory:
+You can also build from a terminal in the project directory (then copy `libmpv\libmpv-2.dll` next to the executable yourself):
 
 ```powershell
 cargo build --release
@@ -102,27 +103,29 @@ Yuva writes its logs under `%LOCALAPPDATA%\Yuva\logs` (Windows) or `~/.local/sta
 
 ### Installing on Windows
 
-The `release` directory contains `install.bat` and `uninstall.bat` for the packaged application. The installer expects `yuva.exe` and `libmpv-2.dll` beside `install.bat`, requests administrator privileges, installs to `%ProgramFiles%\Yuva`, registers Yuva with Windows' **Open with** and default-app interfaces for its supported image extensions, and creates a Start Menu shortcut.
+The `release` directory contains `install.bat` and `uninstall.bat` for the packaged application. The installer expects `yuva.exe` beside `install.bat`, copies `libmpv-2.dll` along when it is there (video playback needs it), requests administrator privileges, installs to `%ProgramFiles%\Yuva`, registers Yuva with Windows' **Open with** and default-app interfaces for its supported image extensions, and creates a Start Menu shortcut.
 
-The supplied installer is therefore intended for a prepared release package, not for the output of the standard build alone. If you build only with `build.bat`, you will have `yuva.exe` but not the libmpv DLL expected by that installer.
+To make a release package, put `install.bat` and `uninstall.bat` in a folder together with `yuva.exe` and `libmpv-2.dll` from `target\release`.
 
 To uninstall, run `uninstall.bat` from the installed application directory. The script removes Yuva's registrations and installed files; it does not change which application you have selected as your default in Windows settings.
 
-## Optional video playback
+## Video playback
 
-Video playback is an optional feature powered by [mpv](https://mpv.io/) through the `libmpv2` Rust bindings. It is disabled in the standard build.
+Videos play through [mpv](https://mpv.io/) (libmpv, via the `libmpv2` Rust bindings) and show up in the folder view next to your images. Common formats are supported, including MP4, MKV, WebM, MOV, AVI, M4V, WMV, FLV, MPEG and transport streams, subject to the codecs available in your libmpv build.
 
-For the Windows video build, follow [`libmpv/README.txt`](libmpv/README.txt) to prepare `libmpv-2.dll` and `mpv.lib`, then run:
-
-```bat
-build-video.bat
-```
-
-This builds with the Cargo feature `video` and copies `libmpv-2.dll` next to the executable. The video build supports common formats including MP4, MKV, WebM, MOV, AVI, M4V, WMV, FLV, MPEG and transport streams, subject to the codecs available in the libmpv build.
-
-When video support is enabled, playback can be controlled with **Space** (play/pause), **Shift+Left/Right** (seek five seconds), and **M** (mute). Video options such as looping, startup mute, volume, and click-to-pause are available in Settings.
+Playback can be controlled with **Space** (play/pause), **Shift+Left/Right** (seek five seconds), **M** (mute), and the seek bar and volume control that appear when you hover the bottom of the window. Video options such as looping, startup mute, volume, click-to-pause and hardware decoding are in Settings, including **Show videos**, which leaves videos out of the folder view and navigation altogether.
 
 Check the licensing terms of the specific mpv build before redistributing binaries. The repository's `libmpv/README.txt` contains additional setup and licensing notes.
+
+## Optional: cutting clips with Yut
+
+Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line tool that cuts video clips (and can make a Discord-sized copy). Yuva does not include Yut and works fully without it; when you allow it, Yuva only runs the `yut` program for you.
+
+1. Put `yut` (`yut.exe` on Windows) where Yuva can find it: on your `PATH`, next to `yuva.exe`, or anywhere you like.
+2. In Settings, tick **Allow Yut**. If Yut is not on your `PATH` or next to Yuva, enter its path too; the settings page says whether it was found. Yut needs ffmpeg, which can be set in the same page.
+3. Open a video and click **Editor** (or press **E**). Drag the two handles on the seek bar to choose the start and end, or press **[** and **]** at the playhead. The floating Editor window also has start/end fields, a format choice, H.265, the Discord-sized copy, a `cut` folder, opening the result, copying the result to the clipboard, what to do with the original, a progress bar and Yut's output.
+
+The Editor remembers its options between runs (permanent delete is never remembered).
 
 ## Controls
 
@@ -138,7 +141,7 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **Ctrl while dragging** | Copy the file |
 | **Shift while dragging** | Move the file |
 | **Right-click while dragging** | Toggle between copy and move (Windows; Settings > Dragging out) |
-| **E** (video, with Yut allowed) | Open the Editor: cut a clip with [Yut](https://github.com/yamakoira/yut). Drag the two handles on the seek bar, or press **[** and **]** at the playhead |
+| **E** (video, with Yut allowed) | Open the Editor: cut a clip with [Yut](https://github.com/YamaKoira/Yut). Drag the two handles on the seek bar, or press **[** and **]** at the playhead |
 | **Drop a file onto Yuva** | Open the dropped file |
 | **R** / **Shift+R** | Rotate right / left and save (JPEG and PNG) |
 | **Insert** | Copy the current file to Favorites |
@@ -159,7 +162,7 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **F1** | Open the controls reference |
 | **Esc** or **middle-click** | Close Yuva |
 
-The built-in **Settings → Controls** page also lists the controls, including video controls in builds that enable them.
+The built-in **Settings → Controls** page also lists the controls, including the video controls.
 
 ## Configuration
 
@@ -167,9 +170,10 @@ Open Settings with **S**. Available options include:
 
 - Solid or checkerboard background, including a custom solid colour in hex format.
 - Favorites destination folder.
-- Image editor path and, in video-enabled builds, video editor path.
+- Image editor path and video editor path.
 - Whether navigation wraps around at the beginning and end of the folder.
-- Video playback options, when video support is enabled.
+- Video options: show videos, looping, startup mute, volume, click-to-pause and hardware decoding.
+- Optional Yut integration (Allow Yut and its path) and the right-click copy/move toggle while dragging (Windows).
 
 Settings are saved through eframe's persistence support. Logs are written to `%LOCALAPPDATA%\Yuva\logs` on Windows when logging can be initialized.
 
@@ -181,13 +185,7 @@ Yuva uses Rust 2024 edition. To build a release executable with Cargo:
 cargo build --release
 ```
 
-The normal build enables the `png`, `jpeg`, `gif`, `webp`, `bmp`, `ico`, `tiff`, `tga`, and `qoi` features of the `image` crate. Video support is a separate Cargo feature:
-
-```powershell
-cargo build --release --features video
-```
-
-Enabling that feature requires the libmpv development/import library at build time and `libmpv-2.dll` at runtime on Windows. Use `build-video.bat` after following the instructions in `libmpv/README.txt`. On Linux, install libmpv through your package manager and use `build-video.sh`.
+The build enables the `png`, `jpeg`, `gif`, `webp`, `bmp`, `ico`, `tiff`, `tga`, and `qoi` features of the `image` crate, and the `video` Cargo feature (video playback through libmpv, on by default). That requires the libmpv development/import library at build time and `libmpv-2.dll` at runtime on Windows: follow `libmpv/README.txt` and use `build.bat`. On Linux, install libmpv through your package manager and use `build.sh`.
 
 ## License
 

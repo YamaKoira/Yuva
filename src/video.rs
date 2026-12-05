@@ -42,6 +42,18 @@ pub fn is_video_path(path: &Path) -> bool {
             })
 }
 
+/// Settings > Video > Show videos. A global so the background folder scans
+/// use it too.
+static SHOW_VIDEOS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_show_videos(on: bool) {
+    SHOW_VIDEOS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn show_videos() -> bool {
+    SHOW_VIDEOS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(feature = "video")]
 pub use real::*;
 

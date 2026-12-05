@@ -4,7 +4,6 @@ title Yuva - Build
 
 cd /d "%~dp0"
 
-rem Read the version from Cargo.toml so the banner never goes stale.
 set "VER=?"
 for /f "tokens=3 delims= " %%v in ('findstr /b /c:"version" Cargo.toml') do (
     if "%VER%"=="?" set "VER=%%~v"
@@ -23,6 +22,20 @@ if errorlevel 1 (
     exit /b 1
 )
 
+if not exist "libmpv\mpv.lib" (
+    echo ERROR: libmpv\mpv.lib is missing.
+    echo See libmpv\README.txt for the one-time setup.
+    pause
+    exit /b 1
+)
+
+if not exist "libmpv\libmpv-2.dll" (
+    echo ERROR: libmpv\libmpv-2.dll is missing.
+    echo See libmpv\README.txt for the one-time setup.
+    pause
+    exit /b 1
+)
+
 echo Building release version...
 echo.
 
@@ -34,8 +47,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
+copy /Y "libmpv\libmpv-2.dll" "target\release\libmpv-2.dll" >nul
+
 echo.
 echo BUILD SUCCESSFUL
 echo Output: "%~dp0target\release\yuva.exe"
+echo libmpv-2.dll was copied next to it.
 echo.
 pause

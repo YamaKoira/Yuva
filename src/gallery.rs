@@ -1666,6 +1666,24 @@ impl Yuva {
         }
     }
 
+    /// Settings > Video > Show videos changed: list the folder again.
+    pub(crate) fn apply_show_videos_setting(&mut self, ctx: &egui::Context) {
+        if self.settings.show_videos == video::show_videos() {
+            return;
+        }
+
+        // Wait for a running scan to end, so the new list follows the setting.
+        if self.wanted.is_some() || self.scan_task.is_some() {
+            ctx.request_repaint();
+            return;
+        }
+
+        video::set_show_videos(self.settings.show_videos);
+        self.refresh_files(ctx, false);
+        self.relist_gallery();
+        ctx.request_repaint();
+    }
+
     /// Settings > Sort by changed: re-order the file list and the folder view.
     pub(crate) fn apply_sort_setting(&mut self, ctx: &egui::Context) {
         let by_type = self.settings.sort_by == SortBy::FileType;

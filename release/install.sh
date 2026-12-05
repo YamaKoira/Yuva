@@ -27,7 +27,7 @@ for candidate in "$HERE/yuva" "$HERE/../target/release/yuva"; do
 done
 
 if [ -z "$SOURCE" ]; then
-    echo "ERROR: yuva was not found. Run build.sh (or build-video.sh) first." >&2
+    echo "ERROR: yuva was not found. Run build.sh first." >&2
     exit 1
 fi
 

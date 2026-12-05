@@ -1,7 +1,7 @@
 Linux: nothing to set up in this folder
 ---------------------------------------
 The rest of this file is for Windows. On Linux, install libmpv with your
-package manager and run build-video.sh in the project folder:
+package manager and run build.sh in the project folder:
     Arch:           sudo pacman -S mpv   (libmpv.so is part of this package)
     Debian/Ubuntu:  sudo apt install libmpv-dev
     Fedora:         sudo dnf install mpv-devel
@@ -10,8 +10,8 @@ libmpv is linked dynamically, so there is no DLL to copy.
 Yuva video support - one-time setup (Windows, 64-bit)
 =====================================================
 
-Video needs libmpv. Normal builds (build.bat) do NOT need any of this and
-behave exactly as before. Only build-video.bat uses it.
+Yuva needs libmpv for video playback, so this setup comes before the first
+build.
 
 You need two files in THIS folder:
     libmpv-2.dll   (the library itself, ships next to yuva.exe)
@@ -33,8 +33,8 @@ You need two files in THIS folder:
    - From a normal prompt (double-click) it falls back to using
      libmpv.dll.a as mpv.lib, which usually works too.
 
-4. Go back to the project folder and run build-video.bat.
-   It builds with video enabled and copies libmpv-2.dll next to yuva.exe.
+4. Go back to the project folder and run build.bat.
+   It builds Yuva and copies libmpv-2.dll next to yuva.exe.
 
 For debug builds (cargo run), copy libmpv-2.dll into target\debug yourself.
 

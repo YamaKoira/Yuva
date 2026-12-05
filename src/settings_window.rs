@@ -300,6 +300,10 @@ impl Yuva {
                         if video::ENABLED {
                             ui.add_space(8.0);
                             ui.strong("Video");
+                            ui.checkbox(
+                                &mut self.settings.show_videos,
+                                "Show videos (in the folder view and when browsing)",
+                            );
                             ui.checkbox(&mut self.settings.video_loop, "Loop videos");
                             ui.checkbox(
                                 &mut self.settings.video_click_to_pause,

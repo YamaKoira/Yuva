@@ -159,7 +159,7 @@ const CONTROLS: &[(&str, &str)] = &[
     ("Esc or middle-click", "Close Yuva"),
 ];
 
-/// Extra controls, shown only in builds with video support.
+/// Video controls (listed with the others in Settings > Controls).
 const VIDEO_CONTROLS: &[(&str, &str)] = &[
     ("Space", "Play / pause video"),
     ("Click video", "Play / pause (can be turned off in Settings)"),
@@ -356,6 +356,7 @@ impl Yuva {
 
         // Before the first folder scan starts.
         set_sort_by_type(loaded_settings.sort_by == SortBy::FileType);
+        video::set_show_videos(loaded_settings.show_videos);
 
         let mut app = Self {
             texture: None,
@@ -516,6 +517,7 @@ impl Yuva {
 
         self.advance_animation(&ctx);
         self.apply_sort_setting(&ctx);
+        self.apply_show_videos_setting(&ctx);
 
         if self.gallery.is_some() {
             self.show_gallery(ui, frame);

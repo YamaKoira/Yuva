@@ -8,8 +8,9 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 pub(crate) fn supported_image(path: &Path) -> bool {
+    // Videos are listed only while Settings > Video > Show videos is on.
     if video::is_video_path(path) {
-        return true;
+        return video::show_videos();
     }
 
     path.extension()

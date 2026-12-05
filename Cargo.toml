@@ -1,6 +1,6 @@
 [package]
 name = "yuva"
-version = "0.6.28"
+version = "0.6.29"
 edition = "2024"
 
 [dependencies]
@@ -34,8 +34,11 @@ serde = { version = "1", features = ["derive"] }
 drag = "2.1"
 raw-window-handle = "0.6"
 
-# Video playback needs libmpv; see libmpv/README.txt and build-video.bat.
+# Video playback needs libmpv; see libmpv/README.txt and build.bat.
 [features]
+# Video playback is part of Yuva. (The feature stays so the code that needs
+# libmpv can be switched off with --no-default-features.)
+default = ["video"]
 video = ["dep:libmpv2"]
 
 # Embeds the icon and manifest into yuva.exe; nothing to do on Linux.
