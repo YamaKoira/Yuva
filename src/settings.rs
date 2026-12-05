@@ -70,6 +70,8 @@ pub(crate) struct Settings {
     pub(crate) yut_enabled: bool,
     /// Yut program (empty: PATH, or next to yuva.exe).
     pub(crate) yut_path: String,
+    /// The Editor's options, remembered between runs.
+    pub(crate) yut_options: EditorOptions,
     /// Mipmaps for images, so large pictures look smooth when zoomed out.
     pub(crate) smooth_downscaling: bool,
     /// Images preloaded on each side of the current one.
@@ -99,6 +101,7 @@ impl Default for Settings {
             ffmpeg_path: String::new(),
             yut_enabled: false,
             yut_path: String::new(),
+            yut_options: EditorOptions::default(),
             smooth_downscaling: true,
             preload_distance: DEFAULT_PRELOAD_DISTANCE,
             cache_megabytes: DEFAULT_CACHE_MEGABYTES,

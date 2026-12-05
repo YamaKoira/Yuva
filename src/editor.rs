@@ -25,8 +25,9 @@ const MAX_LOG_LINES: usize = 200;
 // Options
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub(crate) enum EditFormat {
+    #[default]
     Same,
     Mp4,
     Mov,
@@ -97,11 +98,25 @@ impl EditFormat {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub(crate) enum EditRemove {
+    #[default]
     Keep,
     Trash,
     Delete,
+}
+
+/// The Editor's options, remembered between runs (kept in Settings).
+#[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct EditorOptions {
+    pub(crate) format: EditFormat,
+    pub(crate) h265: bool,
+    pub(crate) dc: bool,
+    pub(crate) new_folder: bool,
+    pub(crate) open_when_done: bool,
+    pub(crate) remove: EditRemove,
+    pub(crate) preview: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +181,8 @@ pub(crate) struct EditorState {
     remove: EditRemove,
     /// Loop the selection while the window is open.
     preview: bool,
+    /// When the loop preview last jumped back to the start.
+    last_loop_seek: Option<Instant>,
     job: Option<EditorJob>,
 }
 
@@ -186,12 +203,45 @@ impl Default for EditorState {
             open_when_done: false,
             remove: EditRemove::Keep,
             preview: false,
+            last_loop_seek: None,
             job: None,
         }
     }
 }
 
 impl EditorState {
+    /// Start with the options saved last time.
+    pub(crate) fn from_options(options: &EditorOptions) -> Self {
+        Self {
+            format: options.format,
+            h265: options.h265,
+            dc: options.dc,
+            new_folder: options.new_folder,
+            open_when_done: options.open_when_done,
+            remove: options.remove,
+            preview: options.preview,
+            ..Self::default()
+        }
+    }
+
+    /// What gets saved. Deleting for good is never remembered, so a new
+    /// session can't start with it switched on.
+    fn options(&self) -> EditorOptions {
+        EditorOptions {
+            format: self.format,
+            h265: self.h265,
+            dc: self.dc,
+            new_folder: self.new_folder,
+            open_when_done: self.open_when_done,
+            remove: if self.remove == EditRemove::Delete {
+                EditRemove::Keep
+            } else {
+                self.remove
+            },
+            preview: self.preview,
+        }
+    }
+
     /// Move the start; it can't pass the end.
     pub(crate) fn set_start(&mut self, seconds: f64) {
         let mut start = seconds.max(0.0);
@@ -698,6 +748,12 @@ impl Yuva {
             return;
         }
 
+        // While a handle or the seek bar is held, the video follows the
+        // mouse; looping then would fight it and flash frames.
+        if self.video_scrubbing {
+            return;
+        }
+
         let (Some(start), Some(end)) = (self.editor.start, self.editor.end) else {
             return;
         };
@@ -706,9 +762,26 @@ impl Yuva {
             return;
         };
 
-        if video.position().is_some_and(|position| position >= end) {
-            video.seek_to(start);
+        // Only loop while playing: a paused frame stays where you put it.
+        if video.paused() {
+            return;
         }
+
+        if !video.position().is_some_and(|position| position >= end) {
+            return;
+        }
+
+        // A seek takes a moment to show up in the position: don't repeat it.
+        if self
+            .editor
+            .last_loop_seek
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(300))
+        {
+            return;
+        }
+
+        video.seek_to(start);
+        self.editor.last_loop_seek = Some(Instant::now());
     }
 
     fn start_editor_job(&mut self, ctx: &egui::Context) {
@@ -1096,6 +1169,13 @@ impl Yuva {
 
         if run {
             self.start_editor_job(ctx);
+        }
+
+        // Remember the options (Settings saves itself when it changes).
+        let options = self.editor.options();
+
+        if self.settings.yut_options != options {
+            self.settings.yut_options = options;
         }
     }
 }
