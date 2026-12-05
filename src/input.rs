@@ -13,8 +13,32 @@ impl Yuva {
         }
 
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            tracing::debug!("Closing via Escape");
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.editor.open {
+                // Escape closes the Editor window first.
+                self.editor.open = false;
+                ctx.request_repaint();
+            } else {
+                tracing::debug!("Closing via Escape");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+
+        // Editor: E opens it, [ and ] take the start / end from the playhead.
+        if self.settings.yut_enabled
+            && self.video_active
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::E))
+        {
+            self.toggle_editor(ctx);
+        }
+
+        if self.editor.open && self.video_active {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::OpenBracket)) {
+                self.editor_mark(true);
+            }
+
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::CloseBracket)) {
+                self.editor_mark(false);
+            }
         }
 
         if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle)) {

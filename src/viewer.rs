@@ -670,6 +670,33 @@ impl Yuva {
 
             fit_response.on_hover_text("Fill the window (F or double-click)");
             gallery_response.on_hover_text("Folder view (G)");
+
+            // Editor (only with Allow Yut in Settings, and only for videos).
+            if self.settings.yut_enabled && self.video_active {
+                let editor_size = measure_pill(painter, Pos2::ZERO, "Editor").size();
+                let editor_rect = Rect::from_min_size(
+                    Pos2::new(fit_rect.left() - 8.0 - editor_size.x, top),
+                    editor_size,
+                );
+                let editor_response = ui.interact(
+                    editor_rect,
+                    ui.id().with("editor-button"),
+                    egui::Sense::click(),
+                );
+
+                paint_pill(
+                    painter,
+                    editor_rect.min,
+                    "Editor",
+                    pill_fill(editor_response.hovered() || self.editor.open),
+                );
+
+                if editor_response.clicked() {
+                    self.toggle_editor(&ctx);
+                }
+
+                editor_response.on_hover_text("Cut a clip with Yut (E)");
+            }
         }
 
         if self.confirm_delete.is_some() {

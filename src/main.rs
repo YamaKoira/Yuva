@@ -31,6 +31,7 @@ mod video_ui;
 mod viewer;
 
 mod convert;
+mod editor;
 mod decode;
 mod favorites;
 mod gallery;
@@ -46,6 +47,7 @@ mod settings;
 
 use convert::*;
 use decode::*;
+use editor::*;
 use favorites::*;
 use gallery::*;
 use files::*;
@@ -284,6 +286,8 @@ struct Yuva {
     properties: Option<FileProperties>,
     rename: Option<RenameState>,
     convert_task: Option<ConvertTask>,
+    /// The Editor window (cutting clips with Yut).
+    editor: EditorState,
     /// The file the window title currently describes (the image on screen).
     title_path: Option<PathBuf>,
     /// The title last sent to the window, so it is only sent when it changes.
@@ -376,6 +380,7 @@ impl Yuva {
             properties: None,
             rename: None,
             convert_task: None,
+            editor: EditorState::default(),
             title_path: None,
             last_title: "Yuva".to_owned(),
             scan_task: None,
@@ -496,6 +501,8 @@ impl Yuva {
         self.poll_folder_pick();
         self.process_pending_move(&ctx);
         self.update_video(&ctx, frame);
+        self.poll_editor_job(&ctx);
+        self.update_editor();
 
         if self.confirm_delete.is_some() || self.rename.is_some() {
             // These dialogs handle their own keys.
@@ -534,6 +541,8 @@ impl Yuva {
         if self.properties.is_some() {
             self.show_properties(&ctx);
         }
+
+        self.show_editor(&ctx);
 
         self.loader
             .set_budget(self.settings.cache_megabytes as usize * 1024 * 1024);

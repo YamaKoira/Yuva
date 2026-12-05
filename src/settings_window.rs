@@ -19,6 +19,7 @@ impl Yuva {
             PickTarget::ImageEditor => self.settings.image_editor.clone(),
             PickTarget::VideoEditor => self.settings.video_editor.clone(),
             PickTarget::Ffmpeg => self.settings.ffmpeg_path.clone(),
+            PickTarget::Yut => self.settings.yut_path.clone(),
         };
 
         let start = PathBuf::from(current.trim());
@@ -36,7 +37,10 @@ impl Yuva {
 
                     dialog.pick_folder()
                 }
-                PickTarget::ImageEditor | PickTarget::VideoEditor | PickTarget::Ffmpeg => {
+                PickTarget::ImageEditor
+                | PickTarget::VideoEditor
+                | PickTarget::Ffmpeg
+                | PickTarget::Yut => {
                     let mut dialog = rfd::FileDialog::new().set_title("Choose the editor program");
 
                     if let Some(parent) = start.parent().filter(|parent| parent.is_dir()) {
@@ -73,6 +77,7 @@ impl Yuva {
                         PickTarget::ImageEditor => self.settings.image_editor = text,
                         PickTarget::VideoEditor => self.settings.video_editor = text,
                         PickTarget::Ffmpeg => self.settings.ffmpeg_path = text,
+                        PickTarget::Yut => self.settings.yut_path = text,
                     }
                 }
 
@@ -223,6 +228,37 @@ impl Yuva {
                             }
                         });
                         ui.small("Only needed for video and animation conversions.");
+
+                        if video::ENABLED {
+                            ui.add_space(8.0);
+                            ui.strong("Yut (clip cutter)");
+                            ui.checkbox(
+                                &mut self.settings.yut_enabled,
+                                "Allow Yut: adds an Editor button to the video view",
+                            );
+
+                            ui.add_enabled_ui(self.settings.yut_enabled, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("yut:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.settings.yut_path)
+                                            .desired_width(240.0)
+                                            .hint_text(if cfg!(windows) { "empty = PATH or next to yuva.exe" } else { "empty = PATH or next to yuva" }),
+                                    );
+
+                                    if ui.button("Browse...").clicked() {
+                                        browse = Some(PickTarget::Yut);
+                                    }
+                                });
+
+                                match locate_yut(&self.settings.yut_path) {
+                                    Some(found) => ui.small(format!("Found: {}", found.display())),
+                                    None => ui.small("Yut was not found."),
+                                };
+                            });
+
+                            ui.small("Yut is a separate command line tool; Yuva only runs it.");
+                        }
 
                         ui.add_space(8.0);
                         ui.strong("Navigation");

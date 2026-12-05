@@ -410,6 +410,69 @@ impl Yuva {
                 white,
             );
 
+            // Editor: the clip's start and end as two handles on the bar.
+            if self.editor.open {
+                let accent = egui::Color32::from_rgb(255, 196, 61);
+                let to_x = |seconds: f64| {
+                    track.min.x + track.width() * (seconds / duration).clamp(0.0, 1.0) as f32
+                };
+                let (clip_start, clip_end) = (self.editor.start, self.editor.end);
+
+                if let (Some(start), Some(end)) = (clip_start, clip_end) {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(to_x(start), track.min.y - 2.0),
+                            Pos2::new(to_x(end), track.max.y + 2.0),
+                        ),
+                        2.0,
+                        accent.gamma_multiply(0.6),
+                    );
+                }
+
+                for (is_start, value) in [(true, clip_start), (false, clip_end)] {
+                    let Some(value) = value else {
+                        continue;
+                    };
+
+                    let x = to_x(value);
+                    let grab = Rect::from_center_size(
+                        Pos2::new(x, track.center().y),
+                        Vec2::new(14.0, 24.0),
+                    );
+                    let handle = ui.interact(
+                        grab,
+                        id.with(if is_start { "edit-start" } else { "edit-end" }),
+                        egui::Sense::drag(),
+                    );
+
+                    painter.rect_filled(
+                        Rect::from_center_size(
+                            Pos2::new(x, track.center().y),
+                            Vec2::new(4.0, 20.0),
+                        ),
+                        1.5,
+                        accent,
+                    );
+
+                    if handle.dragged() {
+                        if let Some(point) = handle.interact_pointer_pos() {
+                            let seconds = ((point.x - track.left()) / track.width())
+                                .clamp(0.0, 1.0) as f64
+                                * duration;
+
+                            if is_start {
+                                self.editor.set_start(seconds);
+                            } else {
+                                self.editor.set_end(seconds);
+                            }
+
+                            actions.push(VideoAction::SeekTo(seconds));
+                            scrubbing = true;
+                        }
+                    }
+                }
+            }
+
             if seek_response.dragged() || seek_response.clicked() {
                 scrubbing = seek_response.dragged();
 

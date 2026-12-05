@@ -138,6 +138,7 @@ Check the licensing terms of the specific mpv build before redistributing binari
 | **Ctrl while dragging** | Copy the file |
 | **Shift while dragging** | Move the file |
 | **Right-click while dragging** | Toggle between copy and move (Windows; Settings > Dragging out) |
+| **E** (video, with Yut allowed) | Open the Editor: cut a clip with [Yut](https://github.com/yamakoira/yut). Drag the two handles on the seek bar, or press **[** and **]** at the playhead |
 | **Drop a file onto Yuva** | Open the dropped file |
 | **R** / **Shift+R** | Rotate right / left and save (JPEG and PNG) |
 | **Insert** | Copy the current file to Favorites |
