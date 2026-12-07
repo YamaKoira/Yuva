@@ -6,6 +6,9 @@ Yuva is a lightweight desktop image viewer built around a simple idea: when you 
 
 Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui) for its interface.
 
+<img width="250" height="250" alt="yuva-readme md-iamge" src="https://github.com/user-attachments/assets/3f515815-8934-4395-ae1e-b724d6820710" />
+
+
 ## Features
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
