@@ -1,6 +1,6 @@
 [package]
 name = "yuva"
-version = "0.6.29"
+version = "0.6.30"
 edition = "2024"
 
 [dependencies]
@@ -26,6 +26,7 @@ rfd = "0.15"
 rayon = "1"
 libmpv2 = { version = "6", optional = true }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # Native drag-out of files (Windows only: on Linux the crate needs a GTK
 # window, which eframe/winit doesn't have), plus what is needed to release the

@@ -29,6 +29,8 @@ mod properties_window;
 mod settings_window;
 mod video_ui;
 mod viewer;
+mod dialog_window;
+mod yile_link;
 
 mod convert;
 mod editor;
@@ -256,6 +258,12 @@ enum MenuAction {
 }
 
 struct Yuva {
+    /// Yile's cached thumbnail of the image being loaded, shown until the full image is ready
+    /// (the path it was looked up for, and the texture if the cache had one).
+    preview: Option<(PathBuf, Option<TextureHandle>)>,
+    /// Last primary click (target, time): own double-click detection, because egui keeps counting clicks across
+    /// navigation, so the click after opening something would count as a triple click and never as a double.
+    last_click: Option<(usize, Instant)>,
     texture: Option<TextureHandle>,
     current: Option<Arc<DecodedImage>>,
     current_frame: usize,
@@ -375,6 +383,8 @@ impl Yuva {
             applied_smoothing: loaded_settings.smooth_downscaling,
             editor: EditorState::from_options(&loaded_settings.yut_options),
             saved_settings: loaded_settings,
+            last_click: None,
+            preview: None,
             settings_open: false,
             settings_tab: SettingsTab::General,
             gallery: None,

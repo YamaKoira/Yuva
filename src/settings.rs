@@ -77,6 +77,10 @@ pub(crate) struct Settings {
     /// Mipmaps for images, so large pictures look smooth when zoomed out.
     pub(crate) smooth_downscaling: bool,
     /// Images preloaded on each side of the current one.
+    /// Delete into Yile's trash (`<drive>\.yuva\trash`, restorable from Yile) instead of the Recycle Bin.
+    pub(crate) use_yile_trash: bool,
+    /// Show Yile's cached thumbnail right away while the full image is still loading.
+    pub(crate) use_yile_thumbnails: bool,
     pub(crate) preload_distance: u32,
     /// Memory for the decoded-image cache, in megabytes.
     pub(crate) cache_megabytes: u32,
@@ -106,6 +110,8 @@ impl Default for Settings {
             yut_path: String::new(),
             yut_options: EditorOptions::default(),
             smooth_downscaling: true,
+            use_yile_trash: false,
+            use_yile_thumbnails: true,
             preload_distance: DEFAULT_PRELOAD_DISTANCE,
             cache_megabytes: DEFAULT_CACHE_MEGABYTES,
             image_editor: String::new(),

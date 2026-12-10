@@ -923,6 +923,7 @@ impl Yuva {
 
         let mut deleted: Vec<PathBuf> = Vec::new();
         let mut failed = 0usize;
+        let use_yile_trash = self.settings.use_yile_trash;
 
         for path in paths {
             let attempts = if resume_path.as_ref() == Some(&path) { 15 } else { 1 };
@@ -931,6 +932,8 @@ impl Yuva {
             for attempt in 0..attempts {
                 result = if permanent {
                     fs::remove_file(&path).map_err(|error| error.to_string())
+                } else if use_yile_trash {
+                    crate::yile_link::trash_file(&path)
                 } else {
                     trash::delete(&path).map_err(|error| error.to_string())
                 };
@@ -1575,7 +1578,7 @@ impl Yuva {
                     );
                 }
 
-                if response.double_clicked() {
+                if response.clicked() && self.register_click(index) {
                     row_event = Some((index, RowEvent::Open));
                 } else if response.clicked() {
                     row_event = Some((

@@ -35,12 +35,16 @@ impl Yuva {
         let mut open = true;
 
         if let Some(properties) = &self.properties {
-            egui::Window::new("Properties")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.set_max_width(520.0);
+            let closed = crate::dialog_window::show_detached(
+                ctx,
+                "yuva-properties",
+                "Properties",
+                Vec2::new(580.0, 360.0),
+                true,
+                |ui| {
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        open = false;
+                    }
 
                     egui::Grid::new("properties-grid")
                         .num_columns(2)
@@ -107,7 +111,12 @@ impl Yuva {
                             format!("Could not read all details: {error}"),
                         );
                     }
-                });
+                },
+            );
+
+            if closed {
+                open = false;
+            }
         }
 
         if !open {

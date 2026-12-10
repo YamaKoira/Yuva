@@ -4,6 +4,18 @@
 use super::*;
 
 impl Yuva {
+    /// Registers a primary click on `target`; true when it completes a double click (and resets, so a third click
+    /// starts over instead of counting again).
+    pub(crate) fn register_click(&mut self, target: usize) -> bool {
+        let now = Instant::now();
+        let double = matches!(
+            self.last_click,
+            Some((previous, at)) if previous == target && now.duration_since(at) <= Duration::from_millis(450)
+        );
+        self.last_click = if double { None } else { Some((target, now)) };
+        double
+    }
+
     /// Open an image from outside the current list (startup / drag-and-drop).
     pub(crate) fn open_path(&mut self, ctx: &egui::Context, path: &Path) {
         let resolved = match path.canonicalize() {
@@ -88,6 +100,30 @@ impl Yuva {
         self.request_wanted(ctx);
     }
 
+    /// While the full image decodes, show Yile's cached thumbnail of it (if Yile has made one).
+    fn load_preview(&mut self, ctx: &egui::Context, path: &Path) {
+        if !self.settings.use_yile_thumbnails {
+            return;
+        }
+
+        if matches!(&self.preview, Some((previous, _)) if previous == path) {
+            return;
+        }
+
+        let texture = crate::yile_link::cached_thumbnail(path).map(|image| {
+            ctx.load_texture("yuva-preview", image, texture_options(true))
+        });
+
+        if texture.is_some() {
+            // The preview is fitted to the window like a freshly opened image.
+            self.zoom_scale = None;
+            self.fill = false;
+            self.pan_offset = Vec2::ZERO;
+        }
+
+        self.preview = Some((path.to_path_buf(), texture));
+    }
+
     pub(crate) fn request_wanted(&mut self, ctx: &egui::Context) {
         let Some(path) = self.wanted.as_ref().map(|wanted| wanted.path.clone()) else {
             return;
@@ -102,6 +138,7 @@ impl Yuva {
             Some(image) => self.show_wanted(ctx, image),
             None => {
                 self.loader.request(&path);
+                self.load_preview(ctx, &path);
                 ctx.request_repaint();
             }
         }
@@ -292,6 +329,7 @@ impl Yuva {
         };
 
         self.stop_video();
+        self.preview = None;
 
         let first = Arc::clone(&image.frames[0].image);
 

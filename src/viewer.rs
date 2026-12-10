@@ -45,6 +45,12 @@ impl Yuva {
             }
         }
 
+        if let (Some(wanted), Some((path, Some(preview)))) = (&self.wanted, &self.preview) {
+            if &wanted.path == path {
+                return Some((preview.id(), preview.size_vec2()));
+            }
+        }
+
         self.texture
             .as_ref()
             .map(|texture| (texture.id(), texture.size_vec2()))
@@ -204,7 +210,8 @@ impl Yuva {
         // Double-click the image or video: same as the Fit button / F key.
         if !modal
             && !self.ignore_stale_primary
-            && response.double_clicked_by(egui::PointerButton::Primary)
+            && response.clicked_by(egui::PointerButton::Primary)
+            && self.register_click(usize::MAX)
         {
             self.fill_requested = true;
             ctx.request_repaint();

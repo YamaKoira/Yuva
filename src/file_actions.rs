@@ -366,12 +366,17 @@ impl Yuva {
         };
 
         let mut decision: Option<bool> = None;
+        let mut escape = false;
 
-        egui::Window::new("Rename")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        let closed = crate::dialog_window::show_detached(
+            ctx,
+            "yuva-rename",
+            "Rename",
+            Vec2::new(430.0, 120.0),
+            false,
+            |ui| {
+                escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
                 ui.horizontal(|ui| {
                     let output = egui::TextEdit::singleline(&mut state.stem)
                         .desired_width(280.0)
@@ -418,9 +423,10 @@ impl Yuva {
                         decision = Some(false);
                     }
                 });
-            });
+            },
+        );
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if escape || closed {
             decision = Some(false);
         }
 
@@ -755,10 +761,13 @@ impl Yuva {
         // After playback, the file can take a moment to be released.
         let attempts = if video_resume.is_some() { 15 } else { 1 };
         let mut result: Result<(), String> = Ok(());
+        let use_yile_trash = self.settings.use_yile_trash;
 
         for attempt in 0..attempts {
             result = if permanent {
                 fs::remove_file(&path).map_err(|error| error.to_string())
+            } else if use_yile_trash {
+                crate::yile_link::trash_file(&path)
             } else {
                 trash::delete(&path).map_err(|error| error.to_string())
             };
@@ -827,13 +836,16 @@ impl Yuva {
         };
 
         let mut decision: Option<bool> = None;
+        let mut escape = false;
 
-        egui::Window::new("Are you sure?")
-            .collapsible(false)
-            .resizable(false)
-            .default_width(320.0)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        let closed = crate::dialog_window::show_detached(
+            ctx,
+            "yuva-confirm-delete",
+            "Are you sure?",
+            Vec2::new(380.0, 140.0),
+            false,
+            |ui| {
+                escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if let [only] = paths.as_slice() {
                     ui.label(format!("Permanently delete \"{}\"?", file_name(only)));
                 } else {
@@ -851,9 +863,10 @@ impl Yuva {
                         decision = Some(false);
                     }
                 });
-            });
+            },
+        );
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if escape || closed {
             decision = Some(false);
         }
 

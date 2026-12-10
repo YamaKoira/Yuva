@@ -92,11 +92,18 @@ impl Yuva {
         let mut open = true;
         let mut browse: Option<PickTarget> = None;
 
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
+        let closed = crate::dialog_window::show_detached(
+            ctx,
+            "yuva-settings",
+            "Settings",
+            Vec2::new(560.0, 640.0),
+            true,
+            |ui| {
+              egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    open = false;
+                }
+
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::General, "Settings");
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::Controls, "Controls");
@@ -161,6 +168,20 @@ impl Yuva {
                             &mut self.settings.smooth_downscaling,
                             "Smooth large images when zoomed out",
                         );
+                        ui.add_space(8.0);
+                        ui.strong("Yile");
+                        ui.checkbox(
+                            &mut self.settings.use_yile_trash,
+                            "Delete into Yile's trash instead of the Recycle Bin",
+                        )
+                        .on_hover_text(
+                            "Instant, stays on the same drive, and can be restored from Yile.",
+                        );
+                        ui.checkbox(
+                            &mut self.settings.use_yile_thumbnails,
+                            "Show Yile's cached thumbnail while an image loads",
+                        );
+                        ui.add_space(8.0);
                         ui.add(
                             egui::Slider::new(&mut self.settings.preload_distance, 0..=6)
                                 .text("Images preloaded each side"),
@@ -352,10 +373,16 @@ impl Yuva {
                         ui.heading(format!("Yuva version {VERSION}"));
                     }
                 }
-            });
+              });
+            },
+        );
 
         if let Some(target) = browse {
             self.pick_path(ctx, target);
+        }
+
+        if closed {
+            open = false;
         }
 
         if !open {
