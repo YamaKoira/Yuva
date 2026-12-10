@@ -38,6 +38,7 @@ mod editor;
 mod decode;
 mod hq_scale;
 mod favorites;
+mod fonts;
 mod gallery;
 mod files;
 mod formatting;
@@ -433,6 +434,8 @@ impl Yuva {
             load_error: None,
         };
 
+        fonts::install_fallback_fonts(&cc.egui_ctx);
+
         if let Some(path) = path {
             tracing::info!(path = %path.display(), "Opening startup image");
             app.open_path(&cc.egui_ctx, path);
@@ -451,6 +454,10 @@ impl Yuva {
 impl eframe::App for Yuva {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        // Dialogs are made owned windows of this one (see dialog_window.rs).
+        #[cfg(windows)]
+        crate::dialog_window::remember_main_window(frame);
 
         // A bug in one frame must not take the whole viewer down: log it
         // (with the exact source location) and carry on.
