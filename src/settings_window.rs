@@ -168,6 +168,18 @@ impl Yuva {
                             &mut self.settings.smooth_downscaling,
                             "Smooth large images when zoomed out",
                         );
+                        ui.add_enabled_ui(self.settings.smooth_downscaling, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(18.0);
+                                ui.checkbox(
+                                    &mut self.settings.hq_downscaling,
+                                    "High quality: resample to the exact size on screen",
+                                )
+                                .on_hover_text(
+                                    "Much cleaner fine lines and detail when zoomed out. Kicks in a moment after you stop zooming.",
+                                );
+                            });
+                        });
                         ui.add_space(8.0);
                         ui.strong("Yile");
                         ui.checkbox(

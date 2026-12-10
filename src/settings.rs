@@ -76,6 +76,9 @@ pub(crate) struct Settings {
     pub(crate) yut_options: EditorOptions,
     /// Mipmaps for images, so large pictures look smooth when zoomed out.
     pub(crate) smooth_downscaling: bool,
+    /// On top of the mipmaps: resample the picture to its exact on-screen size
+    /// (Lanczos) once the view settles. Sharper, and no jaggies on fine lines.
+    pub(crate) hq_downscaling: bool,
     /// Images preloaded on each side of the current one.
     /// Delete into Yile's trash (`<drive>\.yuva\trash`, restorable from Yile) instead of the Recycle Bin.
     pub(crate) use_yile_trash: bool,
@@ -110,6 +113,7 @@ impl Default for Settings {
             yut_path: String::new(),
             yut_options: EditorOptions::default(),
             smooth_downscaling: true,
+            hq_downscaling: true,
             use_yile_trash: false,
             use_yile_thumbnails: true,
             preload_distance: DEFAULT_PRELOAD_DISTANCE,

@@ -119,6 +119,8 @@ pub(crate) struct EditorOptions {
     pub(crate) preview: bool,
     /// Put the finished file on the clipboard (the Discord copy with dc).
     pub(crate) copy_result: bool,
+    /// Copy the audio as it is (Yut's `ac`) instead of re-encoding it.
+    pub(crate) audio_copy: bool,
 }
 
 impl Default for EditorOptions {
@@ -132,6 +134,7 @@ impl Default for EditorOptions {
             remove: EditRemove::Keep,
             preview: false,
             copy_result: true,
+            audio_copy: true,
         }
     }
 }
@@ -200,6 +203,12 @@ pub(crate) struct EditorState {
     /// Loop the selection while the window is open.
     preview: bool,
     copy_result: bool,
+    audio_copy: bool,
+    /// "Crop the video": the box on the video is shown and passed to Yut.
+    /// Not remembered, so every session starts without cropping.
+    pub(crate) crop_enabled: bool,
+    /// The crop box (made once the video's size is known).
+    pub(crate) crop: Option<CropBox>,
     /// A clipboard copy in progress: (file name, result).
     copy_task: Option<(String, Receiver<Result<(), String>>)>,
     /// When the loop preview last jumped back to the start.
@@ -225,6 +234,9 @@ impl Default for EditorState {
             remove: EditRemove::Keep,
             preview: false,
             copy_result: true,
+            audio_copy: true,
+            crop_enabled: false,
+            crop: None,
             copy_task: None,
             last_loop_seek: None,
             job: None,
@@ -244,6 +256,7 @@ impl EditorState {
             remove: options.remove,
             preview: options.preview,
             copy_result: options.copy_result,
+            audio_copy: options.audio_copy,
             ..Self::default()
         }
     }
@@ -264,7 +277,13 @@ impl EditorState {
             },
             preview: self.preview,
             copy_result: self.copy_result,
+            audio_copy: self.audio_copy,
         }
+    }
+
+    /// The crop that will be used, if any (off, or a box over the whole video: none).
+    fn active_crop(&self) -> Option<&CropBox> {
+        self.crop.as_ref().filter(|crop| self.crop_enabled && !crop.is_full())
     }
 
     /// Move the start; it can't pass the end.
@@ -327,6 +346,20 @@ impl EditorState {
 
         if self.h265 && self.format.allows_h265() {
             args.push("h265".to_owned());
+        }
+
+        let audio_only = matches!(
+            self.format,
+            EditFormat::Opus | EditFormat::Flac | EditFormat::Mp3 | EditFormat::M4a | EditFormat::Ogg | EditFormat::Wav
+        );
+
+        if let Some(crop) = self.active_crop().filter(|_| !audio_only) {
+            args.push("c".to_owned());
+            args.push(crop.yut_arg());
+        }
+
+        if self.audio_copy {
+            args.push("ac".to_owned());
         }
 
         Ok(args)
@@ -1133,6 +1166,23 @@ impl Yuva {
             self.editor.start = Some(0.0);
             self.editor.end = None;
             self.editor.time_error = None;
+            self.editor.crop = None;
+        }
+
+        // The crop box needs the video's size (as shown, after rotation).
+        let video_size = self
+            .video
+            .as_ref()
+            .filter(|_| video_active)
+            .and_then(|video| video.video_size());
+
+        if self.editor.crop_enabled {
+            match video_size {
+                Some((w, h)) if self.editor.crop.as_ref().is_none_or(|crop| crop.source != [w, h]) => {
+                    self.editor.crop = Some(CropBox::new([w, h], true));
+                }
+                _ => {}
+            }
         }
 
         if video_active && duration > 0.0 {
@@ -1151,13 +1201,40 @@ impl Yuva {
         let mut cancel = false;
         let mut whole = false;
         let mut mark: Option<bool> = None;
+        let mut toggle_pause = false;
         let editor = &mut self.editor;
 
-        egui::Window::new("Editor")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
+        let closed = crate::dialog_window::show_detached(
+            ctx,
+            "yuva-editor",
+            "Editor",
+            Vec2::new(500.0, 640.0),
+            false,
+            |ui| {
+                // The Editor is its own window: its keys work from here too.
+                let typing = ui.ctx().memory(|memory| memory.focused().is_some());
+                if !typing {
+                    use egui::{Key, Modifiers};
+                    ui.ctx().input_mut(|i| {
+                        if i.consume_key(Modifiers::NONE, Key::OpenBracket) {
+                            mark = Some(true);
+                        }
+                        if i.consume_key(Modifiers::NONE, Key::CloseBracket) {
+                            mark = Some(false);
+                        }
+                        if i.consume_key(Modifiers::NONE, Key::Space) {
+                            toggle_pause = true;
+                        }
+                        if i.consume_key(Modifiers::NONE, Key::C) {
+                            editor.crop_enabled = !editor.crop_enabled;
+                        }
+                        if i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::E) {
+                            open = false;
+                        }
+                    });
+                }
+
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(460.0);
 
                 let running = editor.job.as_ref().is_some_and(|job| job.running());
@@ -1224,6 +1301,22 @@ impl Yuva {
 
                 ui.separator();
 
+                ui.checkbox(&mut editor.crop_enabled, "Crop the video (C)");
+
+                if editor.crop_enabled {
+                    match editor.crop.as_mut() {
+                        Some(crop) => {
+                            crop.fields(ui);
+                            ui.small("Drag on the video to draw a box, drag its edges to resize. Shift keeps the shape, Ctrl+drag pans. Sizes snap to even numbers.");
+                        }
+                        None => {
+                            ui.small("Waiting for the video's size...");
+                        }
+                    }
+                }
+
+                ui.separator();
+
                 ui.horizontal(|ui| {
                     ui.label("Format:");
 
@@ -1240,6 +1333,8 @@ impl Yuva {
                     editor.format.allows_h265(),
                     egui::Checkbox::new(&mut editor.h265, "H.265 instead of H.264"),
                 );
+                ui.checkbox(&mut editor.audio_copy, "Copy the audio as it is (no re-encode)")
+                    .on_hover_text("If the format can't hold the original audio, Yut re-encodes it and warns");
                 ui.checkbox(&mut editor.dc, "Also make a Discord-sized copy (about 19 MB)");
                 ui.checkbox(&mut editor.new_folder, "Put the results in a \"cut\" folder");
                 ui.checkbox(&mut editor.open_when_done, "Open the result when it is done");
@@ -1308,7 +1403,19 @@ impl Yuva {
                             }
                         });
                 }
-            });
+                });
+            },
+        );
+
+        if closed {
+            open = false;
+        }
+
+        if toggle_pause {
+            if let Some(video) = self.video.as_ref().filter(|_| self.video_active) {
+                video.toggle_pause();
+            }
+        }
 
         if !open {
             self.editor.open = false;
@@ -1345,5 +1452,39 @@ impl Yuva {
         if self.settings.yut_options != options {
             self.settings.yut_options = options;
         }
+    }
+}
+
+#[cfg(test)]
+mod crop_arg_tests {
+    use super::*;
+
+    #[test]
+    fn crop_and_audio_copy_reach_yut() {
+        let mut editor = EditorState::default();
+        editor.set_start(35.0);
+        editor.set_end(55.0);
+        let path = Path::new("clip.mp4");
+
+        // Audio copy is on by default; no crop yet.
+        let args = editor.args(path).unwrap();
+        assert_eq!(&args[3..], ["ac"]);
+
+        let mut crop = CropBox::new([1920, 1080], true);
+        crop.x = 120;
+        crop.y = 40;
+        crop.w = 470;
+        crop.h = 450;
+        editor.crop = Some(crop);
+        // Crop box set but "Crop the video" off: not passed.
+        assert!(!editor.args(path).unwrap().contains(&"c".to_owned()));
+
+        editor.crop_enabled = true;
+        let args = editor.args(path).unwrap();
+        assert!(args.windows(2).any(|w| w[0] == "c" && w[1] == "470x450+120+40"));
+
+        // A box over the whole video means no crop at all.
+        editor.crop = Some(CropBox::new([1920, 1080], true));
+        assert!(!editor.args(path).unwrap().contains(&"c".to_owned()));
     }
 }

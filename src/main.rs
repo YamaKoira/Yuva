@@ -33,8 +33,10 @@ mod dialog_window;
 mod yile_link;
 
 mod convert;
+mod crop;
 mod editor;
 mod decode;
+mod hq_scale;
 mod favorites;
 mod gallery;
 mod files;
@@ -48,8 +50,10 @@ mod rotate;
 mod settings;
 
 use convert::*;
+use crop::*;
 use decode::*;
 use editor::*;
+use hq_scale::*;
 use favorites::*;
 use gallery::*;
 use files::*;
@@ -149,6 +153,8 @@ const CONTROLS: &[(&str, &str)] = &[
     ("Drag (fitted)", "Drag the file out (Ctrl copies, Shift moves)"),
     ("Drop a file on Yuva", "Open that image"),
     ("R / Shift+R", "Rotate right / left and save (JPEG, PNG)"),
+    ("C", "Crop: images get a box and save name-crop; videos open the Editor with crop on"),
+    ("Crop box", "Drag to draw, drag edges / inside to resize / move; Shift keeps the shape; Ctrl+drag pans"),
     ("Insert", "Copy to favorites"),
     ("F5", "Rescan the folder"),
     ("Delete", "Move to Trash"),
@@ -252,6 +258,7 @@ enum MenuAction {
     Settings,
     RotateRight,
     RotateLeft,
+    Crop,
     Delete,
     Trash,
     NewInstance,
@@ -296,6 +303,10 @@ struct Yuva {
     convert_task: Option<ConvertTask>,
     /// The Editor window (cutting clips with Yut).
     editor: EditorState,
+    /// Cropping the image on screen (File operation > Crop, or C).
+    image_crop: Option<ImageCrop>,
+    /// The picture resampled to its on-screen size (Settings: high-quality smoothing).
+    hq: HqScale,
     /// The file the window title currently describes (the image on screen).
     title_path: Option<PathBuf>,
     /// The title last sent to the window, so it is only sent when it changes.
@@ -392,6 +403,8 @@ impl Yuva {
             properties: None,
             rename: None,
             convert_task: None,
+            image_crop: None,
+            hq: HqScale::default(),
             title_path: None,
             last_title: "Yuva".to_owned(),
             scan_task: None,
@@ -555,6 +568,7 @@ impl Yuva {
         }
 
         self.show_editor(&ctx);
+        self.show_image_crop(&ctx);
 
         self.loader
             .set_budget(self.settings.cache_megabytes as usize * 1024 * 1024);

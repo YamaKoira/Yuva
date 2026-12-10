@@ -6,9 +6,6 @@ Yuva is a lightweight desktop image viewer built around a simple idea: when you 
 
 Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui) for its interface.
 
-<img width="250" height="250" alt="yuva-readme md-iamge" src="https://github.com/user-attachments/assets/3f515815-8934-4395-ae1e-b724d6820710" />
-
-
 ## Features
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
@@ -18,15 +15,14 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 - **Useful file operations.** Rename files, move them to the Recycle Bin, or permanently delete them after confirmation.
 - **Favorites.** Copy the current file into a configurable favorites folder without silently overwriting an existing file.
 - **Rotate and save.** Rotate JPEGs by updating their EXIF orientation and rotate PNG pixels directly. Rotation-to-disk is currently supported for JPEG and PNG.
+- **Crop.** Press **C** (or right-click > File operation > Crop) to draw a box on an image and save it as `name-crop.ext` next to the original (`name-crop (1).ext` and so on if that exists). Pixel-exact; JPEG is saved at quality 95. GIFs and animated PNGs are cropped through ffmpeg with every frame's timing kept (animated WebP: convert it to GIF first).
+- **High-quality smoothing.** When a big image is zoomed out, Yuva resamples it to exactly the size on screen with a Lanczos filter a moment after you stop zooming, so fine lines stay clean instead of turning jaggy.
 - **Image details.** Inspect file properties, dimensions, format, and available metadata.
 - **Adjustable background.** Choose a solid background colour or a checkerboard for transparency.
 - **Open in an editor.** Configure an image editor and launch the current file in it.
 - **Persistent settings.** Yuva remembers its settings between runs.
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off.
 - **Optional clip cutting.** Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line video cutter: an Editor window turns the video seek bar into a start/end selector. Yuva works fully without it (see below).
-
-<img width="300" height="370.5" alt="yuva_b1qoaiJVZp" src="https://github.com/user-attachments/assets/f070b40c-b9c2-4ed4-af4e-6be8929949f3" />
-<img width="300" height="394.81" alt="yuva_fcTVd7TL23" src="https://github.com/user-attachments/assets/eea2beae-8c09-4493-b48c-b277d2c66223" />
 
 ## Supported image formats
 
@@ -125,13 +121,12 @@ Check the licensing terms of the specific mpv build before redistributing binari
 
 ## Optional: cutting clips with Yut
 
-<img width="492" height="638.25" alt="yuva_uUZ8nDekve" src="https://github.com/user-attachments/assets/7c51b39d-851c-4a70-8025-93340d4cafb3" />
-
 Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line tool that cuts video clips (and can make a Discord-sized copy). Yuva does not include Yut and works fully without it; when you allow it, Yuva only runs the `yut` program for you.
 
 1. Put `yut` (`yut.exe` on Windows) where Yuva can find it: on your `PATH`, next to `yuva.exe`, or anywhere you like.
 2. In Settings, tick **Allow Yut**. If Yut is not on your `PATH` or next to Yuva, enter its path too; the settings page says whether it was found. Yut needs ffmpeg, which can be set in the same page.
 3. Open a video and click **Editor** (or press **E**). Drag the two handles on the seek bar to choose the start and end, or press **[** and **]** at the playhead. The floating Editor window also has start/end fields, a format choice, H.265, the Discord-sized copy, a `cut` folder, opening the result, copying the result to the clipboard, what to do with the original, a progress bar and Yut's output.
+4. To crop the video, tick **Crop the video** in the Editor (or press **C**) and draw the box on the video. Sizes snap to even numbers. **Copy the audio as it is** is on by default (needs Yut 0.5.1 or newer for both).
 
 The Editor remembers its options between runs (permanent delete is never remembered).
 
@@ -152,6 +147,8 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | **E** (video, with Yut allowed) | Open the Editor: cut a clip with [Yut](https://github.com/YamaKoira/Yut). Drag the two handles on the seek bar, or press **[** and **]** at the playhead |
 | **Drop a file onto Yuva** | Open the dropped file |
 | **R** / **Shift+R** | Rotate right / left and save (JPEG and PNG) |
+| **C** | Crop: a box on images (Enter or the Crop button saves, Esc cancels); on videos, the Editor with crop on. The Crop and Editor windows are separate windows, and their keys work from either window |
+| Crop box | Drag to draw a box, drag its edges or corners to resize, drag inside to move. **Shift** keeps the shape (a square when drawing), **Ctrl+drag** pans |
 | **Insert** | Copy the current file to Favorites |
 | **Delete** | Move the current file to the Recycle Bin |
 | **Shift+Delete** | Permanently delete the file, after confirmation |
@@ -184,10 +181,6 @@ Open Settings with **S**. Available options include:
 - Optional Yut integration (Allow Yut and its path) and the right-click copy/move toggle while dragging (Windows).
 
 Settings are saved through eframe's persistence support. Logs are written to `%LOCALAPPDATA%\Yuva\logs` on Windows when logging can be initialized.
-
-<img width="427.5" height="475" alt="yuva_5r9ih4A6jD" src="https://github.com/user-attachments/assets/bba1a390-8120-4680-8ea0-e1d9c1a25818" />
-
-(Settings on 0.6.29)
 
 ## Building from source
 

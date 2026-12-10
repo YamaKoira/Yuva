@@ -279,6 +279,11 @@ impl Yuva {
                         }
                     });
 
+                    if ui.button("Crop (C)").clicked() {
+                        action = Some(MenuAction::Crop);
+                        ui.close();
+                    }
+
                     // Videos open in the video editor; images (animated ones
                     // too) in the image editor.
                     if ui.button("Open in editor").clicked() {
@@ -334,6 +339,7 @@ impl Yuva {
             Some(MenuAction::Settings) => self.open_settings(SettingsTab::General),
             Some(MenuAction::RotateRight) => self.request_rotate(&ctx, true),
             Some(MenuAction::RotateLeft) => self.request_rotate(&ctx, false),
+            Some(MenuAction::Crop) => self.request_crop(&ctx),
             Some(MenuAction::Delete) => self.request_delete(&ctx, true),
             Some(MenuAction::Trash) => self.request_delete(&ctx, false),
             Some(MenuAction::NewInstance) => self.open_in_new_instance(),
@@ -347,6 +353,7 @@ impl Yuva {
             if !modal
                 && fully_zoomed_out
                 && !self.ignore_stale_primary
+                && !self.crop_active()
                 && response.drag_started_by(egui::PointerButton::Primary)
             {
                 let mode = if ctx.input(|i| i.modifiers.ctrl) {
@@ -423,17 +430,41 @@ impl Yuva {
             }
         }
 
+        // High-quality copy at exactly this size: paint it on whole physical
+        // pixels, so it maps one to one and stays crisp.
+        let (paint_texture, paint_rect) = match self.hq_texture(&ctx, texture_id, display_size) {
+            Some(hq) => {
+                let ppp = ctx.pixels_per_point();
+                let min = Pos2::new(
+                    (image_rect.min.x * ppp).round() / ppp,
+                    (image_rect.min.y * ppp).round() / ppp,
+                );
+                (hq, Rect::from_min_size(min, image_rect.size()))
+            }
+            None => (texture_id, image_rect),
+        };
+
         let painter = ui.painter();
 
         paint_background(painter, rect, &self.settings);
 
         painter.image(
-            texture_id,
-            image_rect,
+            paint_texture,
+            paint_rect,
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             egui::Color32::WHITE,
         );
 
+        // The crop box sits on the picture, under the video controls.
+        if !modal {
+            let pan = self.show_crop_overlay(ui, rect, image_rect);
+            if pan != Vec2::ZERO {
+                self.pan_offset += pan;
+                ctx.request_repaint();
+            }
+        }
+
+        let painter = ui.painter();
         let pointer = ctx.input(|i| i.pointer.hover_pos());
 
         // Top-left status pill: notice > rotating > converting > loading.

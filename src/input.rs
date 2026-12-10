@@ -13,7 +13,11 @@ impl Yuva {
         }
 
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.editor.open {
+            if self.image_crop.is_some() {
+                // Escape cancels a crop first.
+                self.image_crop = None;
+                ctx.request_repaint();
+            } else if self.editor.open {
                 // Escape closes the Editor window first.
                 self.editor.open = false;
                 ctx.request_repaint();
@@ -21,6 +25,15 @@ impl Yuva {
                 tracing::debug!("Closing via Escape");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        }
+
+        // C: crop (images: the crop box; videos: the Editor with crop on).
+        if self.gallery.is_none() && self.has_media() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::C)) {
+            self.request_crop(ctx);
+        }
+
+        if self.image_crop.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            self.save_image_crop(ctx);
         }
 
         // Editor: E opens it, [ and ] take the start / end from the playhead.
