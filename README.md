@@ -6,6 +6,9 @@ Yuva is a lightweight desktop image viewer built around a simple idea: when you 
 
 Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui) for its interface.
 
+<img width="250" height="250" alt="yuva-readme md-iamge" src="https://github.com/user-attachments/assets/3f515815-8934-4395-ae1e-b724d6820710" />
+
+
 ## Features
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
@@ -21,6 +24,9 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 - **Persistent settings.** Yuva remembers its settings between runs.
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off.
 - **Optional clip cutting.** Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line video cutter: an Editor window turns the video seek bar into a start/end selector. Yuva works fully without it (see below).
+
+<img width="300" height="370.5" alt="yuva_b1qoaiJVZp" src="https://github.com/user-attachments/assets/f070b40c-b9c2-4ed4-af4e-6be8929949f3" />
+<img width="300" height="394.81" alt="yuva_fcTVd7TL23" src="https://github.com/user-attachments/assets/eea2beae-8c09-4493-b48c-b277d2c66223" />
 
 ## Supported image formats
 
@@ -119,6 +125,8 @@ Check the licensing terms of the specific mpv build before redistributing binari
 
 ## Optional: cutting clips with Yut
 
+<img width="492" height="638.25" alt="yuva_uUZ8nDekve" src="https://github.com/user-attachments/assets/7c51b39d-851c-4a70-8025-93340d4cafb3" />
+
 Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line tool that cuts video clips (and can make a Discord-sized copy). Yuva does not include Yut and works fully without it; when you allow it, Yuva only runs the `yut` program for you.
 
 1. Put `yut` (`yut.exe` on Windows) where Yuva can find it: on your `PATH`, next to `yuva.exe`, or anywhere you like.
@@ -176,6 +184,10 @@ Open Settings with **S**. Available options include:
 - Optional Yut integration (Allow Yut and its path) and the right-click copy/move toggle while dragging (Windows).
 
 Settings are saved through eframe's persistence support. Logs are written to `%LOCALAPPDATA%\Yuva\logs` on Windows when logging can be initialized.
+
+<img width="427.5" height="475" alt="yuva_5r9ih4A6jD" src="https://github.com/user-attachments/assets/bba1a390-8120-4680-8ea0-e1d9c1a25818" />
+
+(Settings on 0.6.29)
 
 ## Building from source
 
