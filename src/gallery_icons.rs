@@ -35,6 +35,7 @@ pub(crate) enum IconKind {
     Folder,
     Image,
     Video,
+    Audio,
 }
 
 fn kind_color(kind: IconKind) -> Color32 {
@@ -42,6 +43,7 @@ fn kind_color(kind: IconKind) -> Color32 {
         IconKind::Folder => Color32::from_rgb(240, 184, 64),
         IconKind::Image => Color32::from_rgb(70, 168, 120),
         IconKind::Video => Color32::from_rgb(156, 90, 210),
+        IconKind::Audio => Color32::from_rgb(224, 96, 140),
     }
 }
 
@@ -478,6 +480,10 @@ fn make_thumb(path: &Path, video: bool, ffmpeg_setting: &str) -> Option<ColorIma
     // Yile may have made one already (it also does videos).
     if let Some(cached) = crate::yile_link::cached_thumbnail(path) {
         return Some(cached);
+    }
+    // Sound files: the embedded cover, if there is one.
+    if crate::video::is_audio_path(path) {
+        return crate::music::read_cover(path, THUMB_PX);
     }
     if video {
         return video_thumb(&crate::convert::find_ffmpeg(ffmpeg_setting), path);

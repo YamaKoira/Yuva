@@ -43,6 +43,7 @@ reg delete "HKLM\Software\RegisteredApplications" /v Yuva /f >nul 2>&1
 reg delete "HKLM\Software\Yuva" /f >nul 2>&1
 
 for %%E in (png apng jpg jpeg jpe jfif gif webp bmp tif tiff ico tga qoi) do call :unregister "%%E"
+for %%E in (mp3 flac wav ogg oga opus m4a aac wma aiff aif ape wv mka) do call :unregister_audio "%%E"
 
 reg delete "HKLM\Software\Classes\Applications\yuva.exe" /f >nul 2>&1
 
@@ -71,8 +72,15 @@ echo.
 exit /b 0
 
 :unregister
-set "EXT=%~1"
 set "PROGID=Yuva.Image.%~1"
+goto unregister_body
+
+:unregister_audio
+set "PROGID=Yuva.Audio.%~1"
+goto unregister_body
+
+:unregister_body
+set "EXT=%~1"
 reg delete "HKLM\Software\Classes\%PROGID%" /f >nul 2>&1
 reg delete "HKLM\Software\Classes\.%EXT%\OpenWithProgids" /v "%PROGID%" /f >nul 2>&1
 exit /b 0

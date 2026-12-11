@@ -51,6 +51,7 @@ mod properties;
 mod rotate;
 mod settings;
 mod wallpaper;
+mod music;
 
 use convert::*;
 use crop::*;
@@ -176,6 +177,19 @@ const VIDEO_CONTROLS: &[(&str, &str)] = &[
     ("Click video", "Play / pause (can be turned off in Settings)"),
     ("Shift+Left / Right", "Seek 5 seconds"),
     ("M", "Mute video"),
+];
+
+/// Music mode controls (a section of their own in Settings > Controls).
+const MUSIC_CONTROLS: &[(&str, &str)] = &[
+    ("Space", "Play / pause"),
+    ("Left / Right", "Previous / next song"),
+    ("Shift+Left / Right", "Seek 5 seconds"),
+    ("Up / Down", "Volume"),
+    ("M", "Mute"),
+    ("Q", "Show the queue (narrow window)"),
+    ("Queue: click / drag / X", "Play that song / move it / remove it"),
+    ("Drop sound files on Yuva", "Play them now (on top of the queue)"),
+    ("S / F1", "Settings / this page"),
 ];
 
 // ---------------------------------------------------------------------------
@@ -355,10 +369,16 @@ struct Yuva {
 
     notice: Option<(String, Instant)>,
     load_error: Option<String>,
+
+    /// The picture shown for a sound file in the viewer: its cover, or a drawn note.
+    audio_art: Option<(PathBuf, TextureHandle)>,
+
+    /// Music mode (Yuva was started with sound files): the player view instead of the viewer.
+    music: Option<music::MusicMode>,
 }
 
 impl Yuva {
-    fn new(cc: &eframe::CreationContext<'_>, path: Option<&Path>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, path: Option<&Path>, music_start: Option<MusicStart>) -> Self {
         tracing::info!(
             renderer = if cc.gl.is_some() { "glow (OpenGL)" } else { "other" },
             video_support = video::ENABLED,
@@ -386,6 +406,7 @@ impl Yuva {
         // Before the first folder scan starts.
         set_sort_by_type(loaded_settings.sort_by == SortBy::FileType);
         video::set_show_videos(loaded_settings.show_videos);
+        video::set_include_audio(loaded_settings.include_audio);
 
         let mut app = Self {
             texture: None,
@@ -443,11 +464,29 @@ impl Yuva {
             ignore_stale_primary: false,
             notice: None,
             load_error: None,
+            audio_art: None,
+            music: None,
         };
 
         fonts::install_fallback_fonts(&cc.egui_ctx);
 
-        if let Some(path) = path {
+        if let Some(start) = music_start {
+            tracing::info!(songs = start.paths.len(), queue = start.queue, "Starting in Music mode");
+            let mut music = music::MusicMode::new(
+                &cc.egui_ctx,
+                app.settings.music_volume,
+                app.settings.music_shuffle,
+                app.settings.music_repeat,
+            );
+
+            if start.queue {
+                music.enqueue(start.paths);
+            } else {
+                music.play(start.paths);
+            }
+
+            app.music = Some(music);
+        } else if let Some(path) = path {
             tracing::info!(path = %path.display(), "Opening startup image");
             app.open_path(&cc.egui_ctx, path);
         }
@@ -499,6 +538,11 @@ impl eframe::App for Yuva {
 impl Yuva {
     fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        if self.music.is_some() {
+            self.music_frame(ui, frame);
+            return;
+        }
 
         self.poll_loader(&ctx);
         self.poll_rotation(&ctx);
@@ -606,8 +650,12 @@ impl Yuva {
             ctx.request_repaint();
         }
 
-        // Save settings the moment they change (once the mouse button is up),
-        // instead of only at exit.
+        self.save_settings_if_changed(&ctx, frame);
+    }
+
+    /// Save settings the moment they change (once the mouse button is up),
+    /// instead of only at exit.
+    fn save_settings_if_changed(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.settings != self.saved_settings && !ctx.input(|i| i.pointer.any_down()) {
             if let Some(storage) = frame.storage_mut() {
                 eframe::set_value(storage, SETTINGS_KEY, &self.settings);
@@ -621,6 +669,56 @@ impl Yuva {
 
             self.saved_settings = self.settings.clone();
         }
+    }
+}
+
+/// Started with sound files: Music mode, playing them (or only queueing them with `--queue`).
+struct MusicStart {
+    paths: Vec<PathBuf>,
+    queue: bool,
+}
+
+impl Yuva {
+    fn music_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        if self.window_logs == 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.window_logs = 2;
+        }
+
+        if self.settings_open {
+            self.handle_settings_keys(&ctx);
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::S)) {
+            self.settings_open = true;
+            self.settings_tab = SettingsTab::General;
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.settings_open = true;
+            self.settings_tab = SettingsTab::Controls;
+        }
+
+        let keys_free = !self.settings_open && !ctx.egui_wants_keyboard_input();
+
+        if let Some(music) = self.music.as_mut() {
+            music.show(ui, keys_free);
+
+            let (shuffle, repeat, volume) = music.shuffle_repeat_volume();
+            self.settings.music_shuffle = shuffle;
+            self.settings.music_repeat = repeat;
+            self.settings.music_volume = volume;
+
+            let title = music.window_title().to_owned();
+            if title != self.last_title {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+                self.last_title = title;
+            }
+        }
+
+        if self.settings_open {
+            self.show_settings(&ctx);
+        }
+
+        self.save_settings_if_changed(&ctx, frame);
     }
 }
 
@@ -661,22 +759,31 @@ fn main() -> eframe::Result {
 
     let mut debug = false;
     let mut no_vsync = false;
-    let mut path = None;
+    let mut queue = false;
+    let mut paths: Vec<PathBuf> = Vec::new();
 
     for arg in std::env::args_os().skip(1) {
         if arg == "--debug" {
             debug = true;
         } else if arg == "--no-vsync" {
             no_vsync = true;
-        } else if path.is_none() {
-            path = Some(PathBuf::from(arg));
+        } else if arg == "--queue" {
+            queue = true;
         } else {
-            tracing::warn!(
-                argument = ?arg,
-                "Ignoring additional command-line argument"
-            );
+            paths.push(PathBuf::from(arg));
         }
     }
+
+    // Sound files open Music mode (all of them); anything else opens the
+    // first file in the viewer, as before.
+    let music_start = paths
+        .first()
+        .is_some_and(|first| video::is_audio_path(first))
+        .then(|| MusicStart {
+            paths: paths.iter().filter(|path| video::is_audio_path(path)).cloned().collect(),
+            queue,
+        });
+    let path = if music_start.is_some() { None } else { paths.first().cloned() };
 
     // Keep the guard alive for the entire application lifetime.
     let _log_guard = init_logging(debug);
@@ -695,6 +802,10 @@ fn main() -> eframe::Result {
     }));
 
     tracing::info!("Initializing application");
+
+    if paths.len() > 1 && music_start.is_none() {
+        tracing::warn!(count = paths.len() - 1, "Ignoring additional command-line arguments");
+    }
 
     let options = eframe::NativeOptions {
         viewport: {
@@ -736,7 +847,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             tracing::debug!("Creating Yuva application");
 
-            let app = Yuva::new(cc, path.as_deref());
+            let app = Yuva::new(cc, path.as_deref(), music_start);
             tracing::info!("Application initialized successfully");
 
             Ok(Box::new(app))

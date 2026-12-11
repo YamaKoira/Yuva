@@ -104,6 +104,14 @@ impl Yuva {
 
         self.title_path = Some(wanted.path.clone());
 
+        if video::is_audio_path(&wanted.path) {
+            let picture = crate::music::read_cover(&wanted.path, 1024).unwrap_or_else(audio_placeholder);
+            let texture = ctx.load_texture("audio-art", picture, egui::TextureOptions::LINEAR);
+            self.audio_art = Some((wanted.path.clone(), texture));
+        } else {
+            self.audio_art = None;
+        }
+
         self.video_active = true;
         self.current = None;
         self.current_frame = 0;
@@ -512,4 +520,67 @@ impl Yuva {
     }
 
     // ----- rotating ---------------------------------------------------------
+}
+
+/// The picture for a sound file without a cover: two notes on dark grey.
+fn audio_placeholder() -> egui::ColorImage {
+    const SIDE: usize = 512;
+    let background = [32u8, 32, 32];
+    let ink = [96u8, 96, 96];
+    let s = SIDE as f32;
+
+    // Two beamed notes, like Music mode's placeholder, in a 0..1 box.
+    let heads = [(0.24f32, 0.80f32), (0.80, 0.72)];
+    let (rx, ry) = (0.15f32, 0.11f32);
+    let stem_w = 0.022f32;
+    let stem_x = |hx: f32| hx + rx * 0.82;
+    let tops = [0.16f32, 0.08];
+    let beam = 0.10f32;
+    let tilt: f32 = -0.35;
+
+    let inside = |x: f32, y: f32| -> bool {
+        for (index, &(hx, hy)) in heads.iter().enumerate() {
+            let (dx, dy) = (x - hx, y - hy);
+            let (u, v) = (dx * tilt.cos() + dy * tilt.sin(), -dx * tilt.sin() + dy * tilt.cos());
+            if (u / rx).powi(2) + (v / ry).powi(2) <= 1.0 {
+                return true;
+            }
+            let sx = stem_x(hx);
+            if (x - sx).abs() <= stem_w && y >= tops[index] && y <= hy {
+                return true;
+            }
+        }
+        // The beam between the stem tops.
+        let (x0, x1) = (stem_x(heads[0].0) - stem_w, stem_x(heads[1].0) + stem_w);
+        if x >= x0 && x <= x1 {
+            let t = (x - x0) / (x1 - x0);
+            let top = tops[0] + (tops[1] - tops[0]) * t;
+            if y >= top && y <= top + beam {
+                return true;
+            }
+        }
+        false
+    };
+
+    let mut pixels = Vec::with_capacity(SIDE * SIDE * 4);
+    for py in 0..SIDE {
+        for px in 0..SIDE {
+            // 2x2 samples for smooth edges; the note sits in the middle 60%.
+            let mut hits = 0;
+            for (ox, oy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let x = ((px as f32 + ox) / s - 0.2) / 0.6;
+                let y = ((py as f32 + oy) / s - 0.2) / 0.6;
+                if inside(x, y) {
+                    hits += 1;
+                }
+            }
+            let t = hits as f32 / 4.0;
+            for channel in 0..3 {
+                pixels.push((background[channel] as f32 + (ink[channel] as f32 - background[channel] as f32) * t) as u8);
+            }
+            pixels.push(255);
+        }
+    }
+
+    egui::ColorImage::from_rgba_unmultiplied([SIDE, SIDE], &pixels)
 }

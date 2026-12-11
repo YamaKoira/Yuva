@@ -82,6 +82,23 @@ call :register ico  "ICO File"
 call :register tga  "TGA File"
 call :register qoi  "QOI File"
 
+:: Sound files open Music mode. Registered under their own ProgIDs
+:: (Yuva.Audio.*), so Yuva can be chosen as the default music player.
+call :register_audio mp3  "MP3 File"
+call :register_audio flac "FLAC File"
+call :register_audio wav  "WAV File"
+call :register_audio ogg  "OGG File"
+call :register_audio oga  "OGA File"
+call :register_audio opus "OPUS File"
+call :register_audio m4a  "M4A File"
+call :register_audio aac  "AAC File"
+call :register_audio wma  "WMA File"
+call :register_audio aiff "AIFF File"
+call :register_audio aif  "AIF File"
+call :register_audio ape  "APE File"
+call :register_audio wv   "WV File"
+call :register_audio mka  "MKA File"
+
 :: Let the "Open with" list launch Yuva properly.
 reg add "HKLM\Software\Classes\Applications\yuva.exe" /v FriendlyAppName /t REG_SZ /d "Yuva" /f >nul
 reg add "HKLM\Software\Classes\Applications\yuva.exe\shell\open\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yuva.exe\" \"%%1\"" /f >nul
@@ -104,8 +121,15 @@ pause
 exit /b 0
 
 :register
-set "EXT=%~1"
 set "PROGID=Yuva.Image.%~1"
+goto register_body
+
+:register_audio
+set "PROGID=Yuva.Audio.%~1"
+goto register_body
+
+:register_body
+set "EXT=%~1"
 set "LABEL=%~2"
 
 reg add "HKLM\Software\Classes\%PROGID%" /ve /t REG_SZ /d "%LABEL%" /f >nul

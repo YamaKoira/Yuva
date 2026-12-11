@@ -29,17 +29,40 @@ pub struct VideoEvents {
     pub first_frame: bool,
 }
 
-/// True for video files, and only in builds that can play them.
+/// Sound files. With Settings > "Include audio files" they are listed and play
+/// like videos; started from outside (Yile, Explorer) they open Music mode.
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "aac", "wma", "aiff", "aif", "ape", "wv",
+    "mka",
+];
+
+fn has_extension(path: &Path, list: &[&str]) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| list.iter().any(|known| known.eq_ignore_ascii_case(extension)))
+}
+
+/// True for sound files (whatever the settings say).
+pub fn is_audio_path(path: &Path) -> bool {
+    has_extension(path, AUDIO_EXTENSIONS)
+}
+
+/// True for files the viewer plays through mpv (videos, and sound files while
+/// "Include audio files" is on), and only in builds that can play them.
 pub fn is_video_path(path: &Path) -> bool {
-    ENABLED
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                VIDEO_EXTENSIONS
-                    .iter()
-                    .any(|video| video.eq_ignore_ascii_case(extension))
-            })
+    ENABLED && (has_extension(path, VIDEO_EXTENSIONS) || (include_audio() && is_audio_path(path)))
+}
+
+/// Settings > Video > Include audio files. A global so the background folder
+/// scans use it too.
+static INCLUDE_AUDIO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_include_audio(on: bool) {
+    INCLUDE_AUDIO.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn include_audio() -> bool {
+    INCLUDE_AUDIO.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Settings > Video > Show videos. A global so the background folder scans
@@ -339,6 +362,9 @@ mod real {
             let _ = self.mpv.set_property("volume", volume);
             let _ = self.mpv.set_property("mute", muted);
             self.set_looping(looping);
+
+            // Sound files: no picture from mpv (the viewer shows the cover itself).
+            let _ = self.mpv.set_property("vid", if super::is_audio_path(path) { "no" } else { "auto" });
 
             self.pending_start = start;
             self.loading = true;
@@ -981,8 +1007,14 @@ mod real {
             let active = self.active;
             let standby_index = 1 - active;
 
-            let events = self.players[active].tick(frame);
-            let standby_events = self.players[standby_index].tick(frame);
+            let mut events = self.players[active].tick(frame);
+            let mut standby_events = self.players[standby_index].tick(frame);
+
+            // A sound file has no picture: being open is as far as it gets.
+            if self.path.as_deref().is_some_and(super::is_audio_path) {
+                events.first_frame |= events.loaded;
+                standby_events.first_frame |= standby_events.loaded;
+            }
 
             if events.first_frame {
                 self.active_loaded = true;

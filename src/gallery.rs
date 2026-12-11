@@ -530,7 +530,7 @@ fn columns(right: f32, total_width: f32) -> Columns {
 }
 
 /// `text` on one line, cut with "…" to fit `width`.
-fn elided(painter: &egui::Painter, text: &str, width: f32, font: FontId, color: egui::Color32) -> Arc<egui::Galley> {
+pub(crate) fn elided(painter: &egui::Painter, text: &str, width: f32, font: FontId, color: egui::Color32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
     job.wrap = egui::text::TextWrapping {
         max_width: width.max(10.0),
@@ -1639,6 +1639,9 @@ impl Yuva {
                         EntryKind::Parent => icons.paint_parent(&painter, at),
                         EntryKind::Folder => icons.paint_folder(&painter, at, &entry.path, entry.modified, marker, false),
                         EntryKind::Image => gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Image, &ext, false, false),
+                        EntryKind::Video if video::is_audio_path(&entry.path) => {
+                            gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Audio, &ext, false, false)
+                        }
                         EntryKind::Video => gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Video, &ext, false, false),
                     };
 
@@ -1695,7 +1698,7 @@ impl Yuva {
                             match thumb {
                                 Some(tex) => {
                                     let shown = gallery_icons::paint_fitted(&painter, icon, &tex, false);
-                                    if entry.kind == EntryKind::Video {
+                                    if entry.kind == EntryKind::Video && !video::is_audio_path(&entry.path) {
                                         paint_play_mark(&painter, shown);
                                     }
                                 }
@@ -1808,7 +1811,9 @@ impl Yuva {
 
     /// Settings > Video > Show videos changed: list the folder again.
     pub(crate) fn apply_show_videos_setting(&mut self, ctx: &egui::Context) {
-        if self.settings.show_videos == video::show_videos() {
+        if self.settings.show_videos == video::show_videos()
+            && self.settings.include_audio == video::include_audio()
+        {
             return;
         }
 
@@ -1819,6 +1824,7 @@ impl Yuva {
         }
 
         video::set_show_videos(self.settings.show_videos);
+        video::set_include_audio(self.settings.include_audio);
         self.refresh_files(ctx, false);
         self.relist_gallery();
         ctx.request_repaint();

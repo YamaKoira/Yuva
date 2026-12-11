@@ -344,6 +344,10 @@ impl Yuva {
                                 &mut self.settings.show_videos,
                                 "Show videos (in the folder view and when browsing)",
                             );
+                            ui.checkbox(
+                                &mut self.settings.include_audio,
+                                "Include audio files (listed and played like videos)",
+                            );
                             ui.checkbox(&mut self.settings.video_loop, "Loop videos");
                             ui.checkbox(
                                 &mut self.settings.video_click_to_pause,
@@ -387,6 +391,23 @@ impl Yuva {
                                     ui.end_row();
                                 }
                             });
+
+                        if video::ENABLED {
+                            ui.add_space(12.0);
+                            ui.strong("Music mode (Yuva started with sound files)");
+                            ui.add_space(4.0);
+                            egui::Grid::new("music-controls-grid")
+                                .num_columns(2)
+                                .striped(true)
+                                .spacing([24.0, 6.0])
+                                .show(ui, |ui| {
+                                    for (keys, action) in MUSIC_CONTROLS {
+                                        ui.strong(*keys);
+                                        ui.label(*action);
+                                        ui.end_row();
+                                    }
+                                });
+                        }
                     }
                     SettingsTab::About => {
                         ui.heading(format!("Yuva version {VERSION}"));

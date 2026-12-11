@@ -52,10 +52,12 @@ sed -i "s|^Exec=yuva |Exec=$BIN_DIR/yuva |; s|^TryExec=yuva$|TryExec=$BIN_DIR/yu
 
 # A video build links libmpv; only then is Yuva offered for video files.
 VIDEO_TYPES="video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/x-m4v;video/x-ms-wmv;video/x-flv;video/mpeg;video/mp2t;"
+# Sound files open Music mode (also needs libmpv).
+AUDIO_TYPES="audio/mpeg;audio/flac;audio/x-flac;audio/wav;audio/x-wav;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/x-opus+ogg;audio/mp4;audio/x-m4a;audio/aac;audio/x-ms-wma;audio/x-aiff;audio/x-ape;audio/x-wavpack;audio/x-matroska;"
 HAS_VIDEO=0
 if command -v ldd >/dev/null 2>&1 && ldd "$BIN_DIR/yuva" 2>/dev/null | grep -q 'libmpv'; then
     HAS_VIDEO=1
-    sed -i "s|^MimeType=.*|&$VIDEO_TYPES|" "$DESKTOP"
+    sed -i "s|^MimeType=.*|&$VIDEO_TYPES$AUDIO_TYPES|" "$DESKTOP"
 fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -71,7 +73,7 @@ if [ "$SET_DEFAULT" -eq 1 ]; then
         for mime in $MIMES; do
             xdg-mime default yuva.desktop "$mime"
         done
-        echo "Yuva is now the default for its image types$([ "$HAS_VIDEO" -eq 1 ] && echo ' and video types')."
+        echo "Yuva is now the default for its image types$([ "$HAS_VIDEO" -eq 1 ] && echo ', video and audio types')."
     else
         echo "xdg-mime was not found, so the default viewer was not changed." >&2
     fi

@@ -108,6 +108,12 @@ pub(crate) struct Settings {
     pub(crate) gallery_icon_size: f32,
     /// Folders with files directly inside get a sheet of paper on their icon (as in Yile).
     pub(crate) loose_marker: bool,
+    /// Sound files are listed in the folder view and play like videos.
+    pub(crate) include_audio: bool,
+    /// Music mode: volume (0-100), shuffle and repeat, remembered.
+    pub(crate) music_volume: f64,
+    pub(crate) music_shuffle: bool,
+    pub(crate) music_repeat: crate::music::Repeat,
 }
 
 impl Default for Settings {
@@ -141,6 +147,10 @@ impl Default for Settings {
             gallery_view: GalleryView::Details,
             gallery_icon_size: 96.0,
             loose_marker: true,
+            include_audio: false,
+            music_volume: 70.0,
+            music_shuffle: false,
+            music_repeat: crate::music::Repeat::Off,
         }
     }
 }

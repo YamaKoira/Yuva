@@ -8,6 +8,11 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 pub(crate) fn supported_image(path: &Path) -> bool {
+    // Sound files only with Settings > Video > Include audio files.
+    if video::is_audio_path(path) {
+        return video::ENABLED && video::include_audio();
+    }
+
     // Videos are listed only while Settings > Video > Show videos is on.
     if video::is_video_path(path) {
         return video::show_videos();

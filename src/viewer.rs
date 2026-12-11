@@ -7,6 +7,11 @@ impl Yuva {
     /// Keeps the window title in step with the image on screen and its place
     /// in the folder ("Yuva - 3 / 120 - name"). Cheap: only sends on change.
     pub(crate) fn sync_title(&mut self, ctx: &egui::Context) {
+        // Music mode sets its own title (the song).
+        if self.music.is_some() {
+            return;
+        }
+
         let title = if let Some(gallery) = &self.gallery {
             gallery_title(&gallery.dir)
         } else {
@@ -39,6 +44,15 @@ impl Yuva {
     // ----- convert, refresh -------------------------------------------------------
 
     pub(crate) fn display_texture(&self) -> Option<(egui::TextureId, Vec2)> {
+        // A sound file has no picture of its own: its cover (or a note) stands in.
+        if self.video_active {
+            if let (Some(path), Some((art_path, art))) = (self.title_path.as_deref(), &self.audio_art) {
+                if video::is_audio_path(path) && path == art_path {
+                    return Some((art.id(), art.size_vec2()));
+                }
+            }
+        }
+
         if self.video_active {
             if let Some(found) = self.video.as_ref().and_then(|video| video.texture()) {
                 return Some(found);
