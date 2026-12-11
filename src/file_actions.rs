@@ -890,3 +890,43 @@ impl Yuva {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Set as wallpaper (see wallpaper.rs)
+// ---------------------------------------------------------------------------
+
+impl Yuva {
+    /// Make the picture on screen the wallpaper, of every monitor or of one.
+    pub(crate) fn request_wallpaper(&mut self, ctx: &egui::Context, monitor: Option<String>) {
+        let Some(path) = self.files.get(self.current_file).cloned() else {
+            return;
+        };
+
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let result = wallpaper::set(&path, monitor.as_deref()).map(|()| file_name(&path));
+            let _ = tx.send(result);
+            thread_ctx.request_repaint();
+        });
+
+        self.wallpaper_task = Some(rx);
+    }
+
+    pub(crate) fn poll_wallpaper(&mut self) {
+        let Some(result) = self.wallpaper_task.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+
+        self.wallpaper_task = None;
+
+        match result {
+            Ok(name) => self.set_notice(format!("Wallpaper set: {name}"), NOTICE_SHORT),
+            Err(error) => {
+                tracing::error!(error = %error, "Could not set the wallpaper");
+                self.set_notice(error, NOTICE_ERROR);
+            }
+        }
+    }
+}

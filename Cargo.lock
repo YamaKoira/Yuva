@@ -5857,7 +5857,7 @@ dependencies = [
 
 [[package]]
 name = "yuva"
-version = "0.6.33"
+version = "0.6.36"
 dependencies = [
  "chrono",
  "drag",
@@ -5876,6 +5876,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "trash",
+ "ttf-parser",
 ]
 
 [[package]]

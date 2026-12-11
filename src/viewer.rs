@@ -322,6 +322,46 @@ impl Yuva {
                     ui.close();
                 }
 
+                let picture = self
+                    .files
+                    .get(self.current_file)
+                    .filter(|path| media_kind != MediaKind::Video && wallpaper::is_picture(path));
+
+                if cfg!(windows) && picture.is_some() {
+                    ui.menu_button("Set as wallpaper…", |ui| {
+                        let info = wallpaper::cached_info();
+
+                        if ui.button("Set as wallpaper").clicked() {
+                            action = Some(MenuAction::Wallpaper(None));
+                            ui.close();
+                        }
+
+                        ui.menu_button("On monitor…", |ui| {
+                            if info.monitors.is_empty() {
+                                ui.label("No monitors found");
+                            }
+
+                            for monitor in &info.monitors {
+                                if ui.button(&monitor.label).clicked() {
+                                    action = Some(MenuAction::Wallpaper(Some(monitor.id.clone())));
+                                    ui.close();
+                                }
+                            }
+                        });
+
+                        ui.menu_button("Fit…", |ui| {
+                            for fit in wallpaper::Fit::ALL {
+                                if ui.radio(info.fit == Some(fit), fit.label()).clicked() {
+                                    action = Some(MenuAction::WallpaperFit(fit));
+                                    ui.close();
+                                }
+                            }
+
+                            ui.small("Windows uses one fit for every monitor.");
+                        });
+                    });
+                }
+
                 if ui.button("Settings (S)").clicked() {
                     action = Some(MenuAction::Settings);
                     ui.close();
@@ -340,6 +380,12 @@ impl Yuva {
             Some(MenuAction::RotateRight) => self.request_rotate(&ctx, true),
             Some(MenuAction::RotateLeft) => self.request_rotate(&ctx, false),
             Some(MenuAction::Crop) => self.request_crop(&ctx),
+            Some(MenuAction::Wallpaper(monitor)) => self.request_wallpaper(&ctx, monitor),
+            Some(MenuAction::WallpaperFit(fit)) => {
+                if let Err(error) = wallpaper::set_fit(fit) {
+                    self.set_notice(error, NOTICE_ERROR);
+                }
+            }
             Some(MenuAction::Delete) => self.request_delete(&ctx, true),
             Some(MenuAction::Trash) => self.request_delete(&ctx, false),
             Some(MenuAction::NewInstance) => self.open_in_new_instance(),

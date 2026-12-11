@@ -49,6 +49,7 @@ mod platform;
 mod properties;
 mod rotate;
 mod settings;
+mod wallpaper;
 
 use convert::*;
 use crop::*;
@@ -260,6 +261,9 @@ enum MenuAction {
     RotateRight,
     RotateLeft,
     Crop,
+    /// Set as wallpaper: every monitor (None) or one (Windows' monitor id).
+    Wallpaper(Option<String>),
+    WallpaperFit(wallpaper::Fit),
     Delete,
     Trash,
     NewInstance,
@@ -306,6 +310,8 @@ struct Yuva {
     editor: EditorState,
     /// Cropping the image on screen (File operation > Crop, or C).
     image_crop: Option<ImageCrop>,
+    /// Setting the wallpaper in the background: the result (picture name, or the error).
+    wallpaper_task: Option<Receiver<Result<String, String>>>,
     /// The picture resampled to its on-screen size (Settings: high-quality smoothing).
     hq: HqScale,
     /// The file the window title currently describes (the image on screen).
@@ -405,6 +411,7 @@ impl Yuva {
             rename: None,
             convert_task: None,
             image_crop: None,
+            wallpaper_task: None,
             hq: HqScale::default(),
             title_path: None,
             last_title: "Yuva".to_owned(),
@@ -533,6 +540,7 @@ impl Yuva {
         self.process_pending_move(&ctx);
         self.update_video(&ctx, frame);
         self.poll_editor_job(&ctx);
+        self.poll_wallpaper();
         self.update_editor();
 
         if self.confirm_delete.is_some() || self.rename.is_some() {
@@ -612,7 +620,41 @@ impl Yuva {
     }
 }
 
+/// `yuva --version`. A release build has no console window of its own, so on
+/// Windows it borrows the one it was started from.
+fn print_version() {
+    let text = format!("Yuva {}\n", env!("CARGO_PKG_VERSION"));
+
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn AttachConsole(process: u32) -> i32;
+        }
+
+        // SAFETY: plain Win32 call; ATTACH_PARENT_PROCESS = whoever started us.
+        unsafe {
+            AttachConsole(u32::MAX);
+        }
+
+        // Works whether we just attached or already had a console (debug builds).
+        if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+            let _ = console.write_all(text.as_bytes());
+        }
+    }
+
+    #[cfg(not(windows))]
+    print!("{text}");
+}
+
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).is_some_and(|arg| arg == "--version" || arg == "-V") {
+        print_version();
+        return Ok(());
+    }
+
     let mut debug = false;
     let mut no_vsync = false;
     let mut path = None;
