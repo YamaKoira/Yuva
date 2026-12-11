@@ -44,6 +44,7 @@ reg delete "HKLM\Software\Yuva" /f >nul 2>&1
 
 for %%E in (png apng jpg jpeg jpe jfif gif webp bmp tif tiff ico tga qoi) do call :unregister "%%E"
 for %%E in (mp3 flac wav ogg oga opus m4a aac wma aiff aif ape wv mka) do call :unregister_audio "%%E"
+for %%E in (mp4 mkv webm mov avi m4v wmv flv ts mts m2ts mpg mpeg ogv 3gp) do call :unregister_video "%%E"
 
 reg delete "HKLM\Software\Classes\Applications\yuva.exe" /f >nul 2>&1
 
@@ -77,6 +78,10 @@ goto unregister_body
 
 :unregister_audio
 set "PROGID=Yuva.Audio.%~1"
+goto unregister_body
+
+:unregister_video
+set "PROGID=Yuva.Video.%~1"
 goto unregister_body
 
 :unregister_body

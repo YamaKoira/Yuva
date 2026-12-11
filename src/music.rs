@@ -394,6 +394,9 @@ enum Command {
     Volume(f64),
     Mute(bool),
     Stop,
+    /// The Stop media key: pause (the queue and the place in the song stay).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Pause,
 }
 
 /// Music mode: the player and the view's own state.
@@ -424,7 +427,14 @@ fn lock(shared: &Arc<Mutex<Shared>>) -> std::sync::MutexGuard<'_, Shared> {
 }
 
 impl MusicMode {
-    pub(crate) fn new(ctx: &egui::Context, volume: f64, shuffle: bool, repeat: Repeat) -> Self {
+    /// `incoming`: songs handed over by other yuva.exe starts (and this one's own), see instance.rs.
+    pub(crate) fn new(
+        ctx: &egui::Context,
+        volume: f64,
+        shuffle: bool,
+        repeat: Repeat,
+        incoming: Receiver<crate::instance::Message>,
+    ) -> Self {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|time| time.as_nanos() as u64)
@@ -466,6 +476,53 @@ impl MusicMode {
             }
         };
 
+        // Songs from outside are handled on a thread, so they start playing even
+        // while the window is minimised and draws nothing.
+        {
+            let shared = Arc::clone(&shared);
+            let commands = commands.clone();
+            let ctx = ctx.clone();
+            let _ = std::thread::Builder::new().name("music-incoming".to_owned()).spawn(move || {
+                while let Ok(first) = incoming.recv() {
+                    let batch = collect_batch(first, &incoming);
+                    let several = batch.len() > 1;
+                    let (mut play, mut queue): (Vec<PathBuf>, Vec<PathBuf>) = (Vec::new(), Vec::new());
+
+                    for message in batch {
+                        if message.queue {
+                            queue.extend(message.paths);
+                        } else {
+                            play.extend(message.paths);
+                        }
+                    }
+
+                    tracing::info!(play = play.len(), queue = queue.len(), "Songs handed to Music mode");
+
+                    // Several files opened at once in Explorer arrive one by one, in
+                    // any order: play them in name order, the first one now. (Songs
+                    // sent together, as from Yile, keep their order.)
+                    if several {
+                        crate::files::sort_by_name(&mut play);
+                        crate::files::sort_by_name(&mut queue);
+                    }
+
+                    if !play.is_empty() {
+                        play_paths(&shared, commands.as_ref(), play);
+                    }
+                    if !queue.is_empty() {
+                        enqueue_paths(&shared, commands.as_ref(), queue);
+                    }
+
+                    ctx.request_repaint();
+                }
+            });
+        }
+
+        // Play / pause, next and previous keys on the keyboard (Windows).
+        if let Some(commands) = &commands {
+            media_keys::spawn(commands.clone());
+        }
+
         Self {
             shared,
             commands,
@@ -489,34 +546,146 @@ impl MusicMode {
         }
     }
 
-    /// Play these songs now: they go to the top of the queue.
-    pub(crate) fn play(&mut self, paths: Vec<PathBuf>) {
-        let first = lock(&self.shared).queue.play_now(paths);
-
-        if let Some(id) = first {
-            self.send(Command::Play(id, true));
-        }
-    }
-
     /// Add these songs to the end of the queue; if nothing is playing, start the first.
     pub(crate) fn enqueue(&mut self, paths: Vec<PathBuf>) {
-        let (added, idle) = {
-            let mut shared = lock(&self.shared);
-            let added = shared.queue.add(paths);
-            (added, shared.stopped)
-        };
-
-        if idle {
-            if let Some(&id) = added.first() {
-                self.send(Command::Play(id, true));
-            }
-        }
+        enqueue_paths(&self.shared, self.commands.as_ref(), paths);
     }
 
     pub(crate) fn shuffle_repeat_volume(&self) -> (bool, Repeat, f64) {
         let shared = lock(&self.shared);
         (shared.shuffle, shared.repeat, shared.volume)
     }
+}
+
+/// Play these songs now: they go to the top of the queue.
+fn play_paths(shared: &Arc<Mutex<Shared>>, commands: Option<&Sender<Command>>, paths: Vec<PathBuf>) {
+    let first = lock(shared).queue.play_now(paths);
+
+    if let (Some(id), Some(commands)) = (first, commands) {
+        let _ = commands.send(Command::Play(id, true));
+    }
+}
+
+/// Add these songs to the end of the queue; if nothing is playing, start the first.
+fn enqueue_paths(shared: &Arc<Mutex<Shared>>, commands: Option<&Sender<Command>>, paths: Vec<PathBuf>) {
+    let (added, idle) = {
+        let mut shared = lock(shared);
+        let added = shared.queue.add(paths);
+        (added, shared.stopped)
+    };
+
+    if let (true, Some(&id), Some(commands)) = (idle, added.first(), commands) {
+        let _ = commands.send(Command::Play(id, true));
+    }
+}
+
+/// Files opened together arrive as separate messages a moment apart (Explorer
+/// starts one yuva.exe per file): gather what comes in until things go quiet.
+fn collect_batch(
+    first: crate::instance::Message,
+    incoming: &Receiver<crate::instance::Message>,
+) -> Vec<crate::instance::Message> {
+    const QUIET: Duration = Duration::from_millis(400);
+    const LONGEST: Duration = Duration::from_secs(3);
+
+    let started = Instant::now();
+    let mut batch = vec![first];
+
+    while started.elapsed() < LONGEST {
+        match incoming.recv_timeout(QUIET) {
+            Ok(message) => batch.push(message),
+            Err(_) => break,
+        }
+    }
+
+    batch
+}
+
+// ---------------------------------------------------------------------------
+// Media keys
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod media_keys {
+    use super::Command;
+    use std::sync::mpsc::Sender;
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt: [i32; 2],
+        private: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn RegisterHotKey(hwnd: isize, id: i32, modifiers: u32, key: u32) -> i32;
+        fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
+    }
+
+    const WM_HOTKEY: u32 = 0x0312;
+    const MOD_NOREPEAT: u32 = 0x4000;
+    const KEYS: [(i32, u32, &str); 4] = [
+        (1, 0xB3, "play / pause"),
+        (2, 0xB0, "next track"),
+        (3, 0xB1, "previous track"),
+        (4, 0xB2, "stop"),
+    ];
+
+    /// The keyboard's media keys, wherever the focus is. A hot key belongs to the
+    /// thread that registers it, so this thread registers them and waits for them.
+    pub(super) fn spawn(commands: Sender<Command>) {
+        let _ = std::thread::Builder::new().name("music-media-keys".to_owned()).spawn(move || {
+            let mut any = false;
+
+            for (id, key, name) in KEYS {
+                // SAFETY: plain Win32 call; no window, so the key comes to this thread.
+                if unsafe { RegisterHotKey(0, id, MOD_NOREPEAT, key) } != 0 {
+                    any = true;
+                } else {
+                    tracing::warn!(key = name, error = %std::io::Error::last_os_error(), "Could not take the media key (another program has it)");
+                }
+            }
+
+            if !any {
+                return;
+            }
+
+            let mut msg = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, pt: [0, 0], private: 0 };
+
+            // SAFETY: `msg` is a valid MSG; GetMessageW returns 0 / -1 when the loop must end.
+            while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
+                if msg.message != WM_HOTKEY {
+                    continue;
+                }
+
+                let command = match msg.wparam {
+                    1 => Command::TogglePause,
+                    2 => Command::Next,
+                    3 => Command::Previous,
+                    4 => Command::Pause,
+                    _ => continue,
+                };
+
+                if commands.send(command).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+#[cfg(not(windows))]
+mod media_keys {
+    use super::Command;
+    use std::sync::mpsc::Sender;
+
+    /// Not on Linux yet (that would be MPRIS).
+    pub(super) fn spawn(_commands: Sender<Command>) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -714,6 +883,14 @@ mod engine {
                     let _ = self.mpv.set_property("mute", muted);
                 }
                 Command::Stop => self.stop(),
+                Command::Pause => {
+                    let stopped = lock(&self.shared).stopped;
+
+                    if !stopped {
+                        lock(&self.shared).paused = true;
+                        let _ = self.mpv.set_property("pause", true);
+                    }
+                }
             }
 
             self.ctx.request_repaint();
@@ -1053,7 +1230,7 @@ impl MusicMode {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
-        // Dropped sound files play now (on top of the queue).
+        // Dropped sound files go to the end of the queue (they only start if nothing plays).
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -1064,7 +1241,9 @@ impl MusicMode {
         });
 
         if !dropped.is_empty() {
-            self.play(dropped);
+            let mut dropped = dropped;
+            crate::files::sort_by_name(&mut dropped);
+            self.enqueue(dropped);
         }
 
         for action in actions {
@@ -1194,7 +1373,7 @@ impl MusicMode {
                 };
                 (title, subtitle)
             }
-            None if snap.entries.is_empty() => ("Nothing in the queue".to_owned(), "Drop sound files here".to_owned()),
+            None if snap.entries.is_empty() => ("Nothing in the queue".to_owned(), "Drop sound files here to queue them".to_owned()),
             None => ("Not playing".to_owned(), String::new()),
         };
 
@@ -1382,7 +1561,7 @@ impl MusicMode {
             child.painter().text(
                 list.center_top() + Vec2::new(0.0, 40.0),
                 Align2::CENTER_CENTER,
-                "Drop sound files here",
+                "Drop sound files here to queue them",
                 FontId::proportional(14.0),
                 DIM,
             );

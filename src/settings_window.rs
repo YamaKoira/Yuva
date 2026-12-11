@@ -390,24 +390,22 @@ impl Yuva {
                                     ui.label(*action);
                                     ui.end_row();
                                 }
-                            });
 
-                        if video::ENABLED {
-                            ui.add_space(12.0);
-                            ui.strong("Music mode (Yuva started with sound files)");
-                            ui.add_space(4.0);
-                            egui::Grid::new("music-controls-grid")
-                                .num_columns(2)
-                                .striped(true)
-                                .spacing([24.0, 6.0])
-                                .show(ui, |ui| {
+                                // Music mode in the same grid, so the columns line up.
+                                if video::ENABLED {
+                                    ui.add_space(6.0);
+                                    ui.end_row();
+                                    ui.label(egui::RichText::new("Music mode").strong().size(15.0));
+                                    ui.label("(Yuva started with sound files)");
+                                    ui.end_row();
+
                                     for (keys, action) in MUSIC_CONTROLS {
                                         ui.strong(*keys);
                                         ui.label(*action);
                                         ui.end_row();
                                     }
-                                });
-                        }
+                                }
+                            });
                     }
                     SettingsTab::About => {
                         ui.heading(format!("Yuva version {VERSION}"));

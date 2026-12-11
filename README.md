@@ -23,6 +23,7 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 - **Open in an editor.** Configure an image editor and launch the current file in it.
 - **Persistent settings.** Yuva remembers its settings between runs.
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off.
+- **Music mode.** Started with sound files (from Yile, or "Open with" Yuva in Explorer), Yuva becomes a music player: cover art, title / artist / album, seek bar, shuffle, repeat and volume, with a queue you can reorder. Sound files can also be listed in the folder view and play like videos (Settings > Video > Include audio files).
 - **Optional clip cutting.** Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line video cutter: an Editor window turns the video seek bar into a start/end selector. Yuva works fully without it (see below).
 
 ## Supported image formats
@@ -106,7 +107,7 @@ Yuva writes its logs under `%LOCALAPPDATA%\Yuva\logs` (Windows) or `~/.local/sta
 
 ### Installing on Windows
 
-The `release` directory contains `install.bat` and `uninstall.bat` for the packaged application. The installer expects `yuva.exe` beside `install.bat`, copies `libmpv-2.dll` along when it is there (video playback needs it), requests administrator privileges, installs to `%ProgramFiles%\Yuva`, registers Yuva with Windows' **Open with** and default-app interfaces for its supported image extensions, and creates a Start Menu shortcut.
+The `release` directory contains `install.bat` and `uninstall.bat` for the packaged application. The installer expects `yuva.exe` beside `install.bat`, copies `libmpv-2.dll` along when it is there (video playback needs it), requests administrator privileges, installs to `%ProgramFiles%\Yuva`, registers Yuva with Windows' **Open with** and default-app interfaces for its supported image extensions, videos, and sound files (which open Music mode), so Yuva can be chosen as the default for all of them in Default apps, and creates a Start Menu shortcut.
 
 To make a release package, put `install.bat` and `uninstall.bat` in a folder together with `yuva.exe` and `libmpv-2.dll` from `target\release`.
 
@@ -119,6 +120,20 @@ Videos play through [mpv](https://mpv.io/) (libmpv, via the `libmpv2` Rust bindi
 Playback can be controlled with **Space** (play/pause), **Shift+Left/Right** (seek five seconds), **M** (mute), and the seek bar and volume control that appear when you hover the bottom of the window. Video options such as looping, startup mute, volume, click-to-pause and hardware decoding are in Settings, including **Show videos**, which leaves videos out of the folder view and navigation altogether.
 
 Check the licensing terms of the specific mpv build before redistributing binaries. The repository's `libmpv/README.txt` contains additional setup and licensing notes.
+
+## Music mode
+
+Start Yuva with one or more sound files (MP3, FLAC, WAV, OGG, Opus, M4A, AAC, WMA, AIFF, APE, WavPack, MKA) and it opens in Music mode instead of the image viewer: `yuva song.mp3 other.flac`. With `--queue` the songs are added to the end of the queue instead of played at once.
+
+- The player shows the song's embedded cover (or a drawn note), title, artist and album from its tags, a seek bar, previous / play-pause / next, shuffle, repeat (off / all / this song) and volume. Shuffle, repeat and volume are remembered.
+- There is one music player: songs opened while it runs (double-click, "Open with", Yile's "Play in Yuva" / "Add to queue") go to it instead of opening another Yuva. Pictures and videos still open a new window each time.
+- Songs that are played go to the top of the queue; the ones that were there stay below and follow. Several opened at once play in name order. Without repeat, playback stops after the last song.
+- The queue (on the right, or behind the queue button in a narrow window) is temporary: click a song to play it, drag it to move it, X to remove it. Dropping sound files on the window adds them to the queue.
+- Music plays on its own thread, so it carries on to the next song while the window is minimised.
+- The keyboard's media keys (play / pause, next, previous, stop) work while the music player runs, whatever window has the focus (Windows).
+- Keys: Space play / pause, Left / Right previous / next song, Shift+Left / Right seek five seconds, Up / Down volume, M mute, Q queue (narrow window), S settings.
+
+Sound files clicked in Yuva's own folder view are a different thing: with **Settings > Video > Include audio files** on, they are listed there (cover art as their thumbnail) and simply play like videos.
 
 ## Optional: cutting clips with Yut
 
@@ -178,7 +193,7 @@ Open Settings with **S**. Available options include:
 - Favorites destination folder.
 - Image editor path and video editor path.
 - Whether navigation wraps around at the beginning and end of the folder.
-- Video options: show videos, looping, startup mute, volume, click-to-pause and hardware decoding.
+- Video options: show videos, include audio files, looping, startup mute, volume, click-to-pause and hardware decoding.
 - Optional Yut integration (Allow Yut and its path) and the right-click copy/move toggle while dragging (Windows).
 
 Settings are saved through eframe's persistence support. Logs are written to `%LOCALAPPDATA%\Yuva\logs` on Windows when logging can be initialized.

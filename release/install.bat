@@ -99,6 +99,23 @@ call :register_audio ape  "APE File"
 call :register_audio wv   "WV File"
 call :register_audio mka  "MKA File"
 
+:: Videos. Their own ProgIDs (Yuva.Video.*), so Yuva can be the default video player.
+call :register_video mp4  "MP4 File"
+call :register_video mkv  "MKV File"
+call :register_video webm "WEBM File"
+call :register_video mov  "MOV File"
+call :register_video avi  "AVI File"
+call :register_video m4v  "M4V File"
+call :register_video wmv  "WMV File"
+call :register_video flv  "FLV File"
+call :register_video ts   "TS File"
+call :register_video mts  "MTS File"
+call :register_video m2ts "M2TS File"
+call :register_video mpg  "MPG File"
+call :register_video mpeg "MPEG File"
+call :register_video ogv  "OGV File"
+call :register_video 3gp  "3GP File"
+
 :: Let the "Open with" list launch Yuva properly.
 reg add "HKLM\Software\Classes\Applications\yuva.exe" /v FriendlyAppName /t REG_SZ /d "Yuva" /f >nul
 reg add "HKLM\Software\Classes\Applications\yuva.exe\shell\open\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yuva.exe\" \"%%1\"" /f >nul
@@ -126,6 +143,10 @@ goto register_body
 
 :register_audio
 set "PROGID=Yuva.Audio.%~1"
+goto register_body
+
+:register_video
+set "PROGID=Yuva.Video.%~1"
 goto register_body
 
 :register_body

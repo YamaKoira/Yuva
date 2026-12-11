@@ -190,6 +190,8 @@ pub(crate) enum GalleryAction {
     Image,
     Relist,
     NewInstance(PathBuf),
+    /// Sound files to Music mode: play now (false) or add to the queue (true).
+    Music(Vec<PathBuf>, bool),
     Favorite(Vec<PathBuf>),
     Rotate(Vec<PathBuf>, bool),
     Edit(Vec<PathBuf>),
@@ -274,6 +276,19 @@ fn gallery_menu(ui: &mut egui::Ui, info: &MenuInfo, action: &mut Option<GalleryA
 
         if is_file_kind(*kind) && ui.button("Open in new instance").clicked() {
             *action = Some(GalleryAction::NewInstance(path.clone()));
+            ui.close();
+        }
+    }
+
+    // Only on sound files: hand them to Music mode (the Yuva already playing music, or a new one).
+    if count > 0 && info.files.iter().all(|path| video::is_audio_path(path)) {
+        if ui.button(with_count("Play in Yuva")).clicked() {
+            *action = Some(GalleryAction::Music(info.files.clone(), false));
+            ui.close();
+        }
+
+        if ui.button(with_count("Add to queue")).clicked() {
+            *action = Some(GalleryAction::Music(info.files.clone(), true));
             ui.close();
         }
     }
@@ -1091,6 +1106,7 @@ impl Yuva {
                 ctx.request_repaint();
             }
             GalleryAction::NewInstance(path) => self.open_path_in_new_instance(&path),
+            GalleryAction::Music(paths, queue) => self.send_to_music(&paths, queue),
             GalleryAction::Favorite(paths) => self.request_favorite_paths(ctx, paths),
             GalleryAction::Rotate(paths, clockwise) => {
                 self.request_rotate_paths(ctx, paths, clockwise)

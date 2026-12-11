@@ -52,6 +52,7 @@ mod rotate;
 mod settings;
 mod wallpaper;
 mod music;
+mod instance;
 
 use convert::*;
 use crop::*;
@@ -188,7 +189,8 @@ const MUSIC_CONTROLS: &[(&str, &str)] = &[
     ("M", "Mute"),
     ("Q", "Show the queue (narrow window)"),
     ("Queue: click / drag / X", "Play that song / move it / remove it"),
-    ("Drop sound files on Yuva", "Play them now (on top of the queue)"),
+    ("Media keys", "Play / pause, next, previous, stop (pause)"),
+    ("Drop sound files on Yuva", "Add them to the queue"),
     ("S / F1", "Settings / this page"),
 ];
 
@@ -471,21 +473,14 @@ impl Yuva {
         fonts::install_fallback_fonts(&cc.egui_ctx);
 
         if let Some(start) = music_start {
-            tracing::info!(songs = start.paths.len(), queue = start.queue, "Starting in Music mode");
-            let mut music = music::MusicMode::new(
+            tracing::info!("Starting in Music mode");
+            app.music = Some(music::MusicMode::new(
                 &cc.egui_ctx,
                 app.settings.music_volume,
                 app.settings.music_shuffle,
                 app.settings.music_repeat,
-            );
-
-            if start.queue {
-                music.enqueue(start.paths);
-            } else {
-                music.play(start.paths);
-            }
-
-            app.music = Some(music);
+                start.incoming,
+            ));
         } else if let Some(path) = path {
             tracing::info!(path = %path.display(), "Opening startup image");
             app.open_path(&cc.egui_ctx, path);
@@ -674,8 +669,8 @@ impl Yuva {
 
 /// Started with sound files: Music mode, playing them (or only queueing them with `--queue`).
 struct MusicStart {
-    paths: Vec<PathBuf>,
-    queue: bool,
+    /// The songs (this start's own first, then any handed over by other starts).
+    incoming: Receiver<instance::Message>,
 }
 
 impl Yuva {
@@ -776,14 +771,11 @@ fn main() -> eframe::Result {
 
     // Sound files open Music mode (all of them); anything else opens the
     // first file in the viewer, as before.
-    let music_start = paths
+    let music_songs: Option<Vec<PathBuf>> = paths
         .first()
         .is_some_and(|first| video::is_audio_path(first))
-        .then(|| MusicStart {
-            paths: paths.iter().filter(|path| video::is_audio_path(path)).cloned().collect(),
-            queue,
-        });
-    let path = if music_start.is_some() { None } else { paths.first().cloned() };
+        .then(|| paths.iter().filter(|path| video::is_audio_path(path)).cloned().collect());
+    let path = if music_songs.is_some() { None } else { paths.first().cloned() };
 
     // Keep the guard alive for the entire application lifetime.
     let _log_guard = init_logging(debug);
@@ -803,9 +795,18 @@ fn main() -> eframe::Result {
 
     tracing::info!("Initializing application");
 
-    if paths.len() > 1 && music_start.is_none() {
+    if paths.len() > 1 && music_songs.is_none() {
         tracing::warn!(count = paths.len() - 1, "Ignoring additional command-line arguments");
     }
+
+    // Songs go to the Yuva already in Music mode, if there is one; then this one quits.
+    let music_start = match music_songs {
+        Some(songs) => match instance::start(instance::Message { queue, paths: songs }) {
+            instance::Start::Handed => return Ok(()),
+            instance::Start::Music(incoming) => Some(MusicStart { incoming }),
+        },
+        None => None,
+    };
 
     let options = eframe::NativeOptions {
         viewport: {

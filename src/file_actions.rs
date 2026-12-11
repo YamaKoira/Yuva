@@ -828,6 +828,34 @@ impl Yuva {
         }
     }
 
+    /// "Play in Yuva" / "Add to queue": start yuva.exe with the songs; it hands them to
+    /// the Yuva in Music mode (or becomes it).
+    pub(crate) fn send_to_music(&self, paths: &[PathBuf], queue: bool) {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                tracing::error!(error = %error, "Could not locate executable");
+                return;
+            }
+        };
+
+        let mut command = std::process::Command::new(exe);
+        if queue {
+            command.arg("--queue");
+        }
+        command.args(paths);
+
+        match command.spawn() {
+            // It usually quits at once; wait for it so nothing is left behind.
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(error) => tracing::error!(error = %error, "Could not start Yuva for music"),
+        }
+    }
+
     // ----- input ------------------------------------------------------------
 
     pub(crate) fn show_delete_dialog(&mut self, ctx: &egui::Context) {
