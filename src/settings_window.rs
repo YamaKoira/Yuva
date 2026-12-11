@@ -163,6 +163,16 @@ impl Yuva {
                         });
 
                         ui.add_space(8.0);
+                        ui.strong("Window");
+                        ui.checkbox(
+                            &mut self.settings.system_titlebar,
+                            "Use the system titlebar",
+                        )
+                        .on_hover_text(
+                            "Off: Yuva's own titlebar, hidden over pictures and videos until the pointer touches the top edge (Lock or L keeps it).",
+                        );
+
+                        ui.add_space(8.0);
                         ui.strong("Images");
                         ui.checkbox(
                             &mut self.settings.smooth_downscaling,

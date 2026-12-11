@@ -53,11 +53,13 @@ mod settings;
 mod wallpaper;
 mod music;
 mod instance;
+mod titlebar;
 
 use convert::*;
 use crop::*;
 use decode::*;
 use editor::*;
+use titlebar::*;
 use hq_scale::*;
 use favorites::*;
 use gallery::*;
@@ -169,6 +171,8 @@ const CONTROLS: &[(&str, &str)] = &[
     ("Right-click", "Context menu"),
     ("S", "Settings"),
     ("F1", "This controls page"),
+    ("Top edge of the window", "Titlebar (shows over the picture; double-click it to maximise)"),
+    ("L or Lock in the titlebar", "Keep the titlebar; the picture moves down below it"),
     ("Esc or middle-click", "Close Yuva"),
 ];
 
@@ -345,6 +349,8 @@ struct Yuva {
     last_refresh: Instant,
     started: Instant,
     window_logs: u8,
+    /// Yuva's own titlebar (see titlebar.rs).
+    titlebar: TitleBar,
     arrow_left: Option<TextureHandle>,
     arrow_right: Option<TextureHandle>,
 
@@ -452,6 +458,7 @@ impl Yuva {
             last_refresh: Instant::now(),
             started: Instant::now(),
             window_logs: 0,
+            titlebar: TitleBar::default(),
             arrow_left: load_embedded_png(&cc.egui_ctx, "arrow-left", ARROW_LEFT_PNG),
             arrow_right: load_embedded_png(&cc.egui_ctx, "arrow-right", ARROW_RIGHT_PNG),
             gl: cc.gl.clone(),
@@ -512,8 +519,14 @@ impl eframe::App for Yuva {
 
         // A bug in one frame must not take the whole viewer down: log it
         // (with the exact source location) and carry on.
+        // Yuva's own titlebar: decide first whether it pushes the content down.
+        let layout = self.titlebar_layout(&ctx, ui.max_rect());
+        let content = layout.content;
+
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.ui_inner(ui, frame);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+                self.ui_inner(ui, frame);
+            });
         }));
 
         if outcome.is_err() {
@@ -523,6 +536,9 @@ impl eframe::App for Yuva {
 
         // Anything that changed the shown image or the file list this frame.
         self.sync_title(&ctx);
+
+        // Drawn last, so it sits over the picture and gets the clicks.
+        self.show_titlebar(ui, &ctx, layout);
     }
 
     /// Don't reload old window/area state from disk; a bad saved state could
@@ -900,7 +916,8 @@ fn main() -> eframe::Result {
         viewport: {
             let mut viewport = egui::ViewportBuilder::default()
                 .with_title("Yuva")
-                .with_decorations(true)
+                // Yuva draws its own titlebar unless the system one is chosen in Settings.
+                .with_decorations(stored_settings().is_some_and(|settings| settings.system_titlebar))
                 .with_inner_size([1000.0, 700.0])
                 .with_min_inner_size([200.0, 200.0]);
 

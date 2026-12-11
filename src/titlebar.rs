@@ -1,0 +1,338 @@
+//! Yuva's own titlebar (Honeyview style).
+//!
+//! The window has no system frame. Over a picture or video the bar stays hidden,
+//! so the media reaches the top of the window; it fades in over the media when
+//! the pointer touches the top edge and goes away as soon as the pointer leaves
+//! it. Lock (or L) keeps it showing and moves the media down below it instead,
+//! without resizing the window. The folder view, the empty window and Music
+//! mode always show it. Settings > General can bring back the system titlebar.
+
+#[allow(unused_imports)]
+use super::*;
+
+/// Height of the bar.
+pub(crate) const BAR_HEIGHT: f32 = 32.0;
+
+/// How close to the top edge the pointer must be to bring the bar in.
+const TRIGGER_HEIGHT: f32 = 6.0;
+
+/// Fade in / out (seconds). Out is quicker: it shouldn't linger.
+const FADE_IN: f32 = 0.12;
+const FADE_OUT: f32 = 0.08;
+
+/// Width of the invisible resize grips along the window edges, and the corners.
+const EDGE: f32 = 5.0;
+const CORNER: f32 = 14.0;
+
+/// Width of the minimise / maximise / close buttons.
+const BUTTON_WIDTH: f32 = 46.0;
+
+/// What this frame's bar looks like, decided before the content is drawn.
+pub(crate) struct BarLayout {
+    /// The window's whole area.
+    full: Rect,
+    /// Where the content goes (below the bar when it pushes, otherwise all of it).
+    pub(crate) content: Rect,
+    /// The bar hides until the pointer reaches the top (media in the viewer, not locked).
+    auto_hide: bool,
+}
+
+/// Remembered between frames.
+#[derive(Default)]
+pub(crate) struct TitleBar {
+    icon: Option<TextureHandle>,
+    /// The decorations last sent to the window (to follow the setting at once).
+    applied_system: Option<bool>,
+    /// The bar is showing because the pointer came to the top (auto-hide mode).
+    revealed: bool,
+}
+
+impl Yuva {
+    /// Decides where the bar goes and how much room is left for the content.
+    pub(crate) fn titlebar_layout(&mut self, ctx: &egui::Context, full: Rect) -> BarLayout {
+        // Follow the "Use the system titlebar" setting without a restart.
+        if self.titlebar.applied_system != Some(self.settings.system_titlebar) {
+            if self.titlebar.applied_system.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(self.settings.system_titlebar));
+            }
+            self.titlebar.applied_system = Some(self.settings.system_titlebar);
+        }
+
+        if self.settings.system_titlebar || window_fullscreen(ctx) {
+            return BarLayout { full, content: full, auto_hide: false };
+        }
+
+        let auto_hide = self.titlebar_auto_mode() && !self.settings.titlebar_locked;
+
+        let content = if auto_hide {
+            full
+        } else {
+            Rect::from_min_max(Pos2::new(full.min.x, full.min.y + BAR_HEIGHT), full.max)
+        };
+
+        BarLayout { full, content, auto_hide }
+    }
+
+    /// Picture or video on screen: the bar may hide (unless locked).
+    fn titlebar_auto_mode(&self) -> bool {
+        self.music.is_none() && self.gallery.is_none() && self.has_media()
+    }
+
+    /// Draws the bar (on top of the content) and the resize grips.
+    pub(crate) fn show_titlebar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, layout: BarLayout) {
+        if self.settings.system_titlebar || window_fullscreen(ctx) {
+            return;
+        }
+
+        let maximized = ctx.input(|i| i.viewport().maximized == Some(true));
+        let full = layout.full;
+        let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), BAR_HEIGHT));
+
+        // L locks / unlocks the bar over pictures and videos.
+        let keys_free = self.titlebar_auto_mode()
+            && !self.settings_open
+            && self.rename.is_none()
+            && self.confirm_delete.is_none()
+            && self.properties.is_none()
+            && !ctx.egui_wants_keyboard_input();
+
+        if keys_free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::L)) {
+            self.settings.titlebar_locked = !self.settings.titlebar_locked;
+            self.titlebar.revealed = self.settings.titlebar_locked;
+            ctx.request_repaint();
+        }
+
+        // Shown? Auto-hide: once the pointer touches the top edge, until it leaves the bar.
+        let shown = if layout.auto_hide {
+            let (pointer, pressed_elsewhere) = ctx.input(|i| {
+                let pointer = i.pointer.hover_pos();
+                // Panning or dragging the picture out shouldn't bring the bar in.
+                let pressed_elsewhere = i.pointer.any_down()
+                    && i.pointer.press_origin().is_some_and(|origin| !bar.contains(origin));
+                (pointer, pressed_elsewhere)
+            });
+
+            self.titlebar.revealed = match pointer {
+                Some(_) if pressed_elsewhere => false,
+                Some(p) if p.y < full.min.y + TRIGGER_HEIGHT && full.x_range().contains(p.x) => true,
+                Some(p) if self.titlebar.revealed => bar.contains(p),
+                _ => false,
+            };
+
+            self.titlebar.revealed
+        } else {
+            true
+        };
+
+        let opacity = if layout.auto_hide {
+            let time = if shown { FADE_IN } else { FADE_OUT };
+            ctx.animate_value_with_time(egui::Id::new("yuva-titlebar-fade"), shown as u8 as f32, time)
+        } else {
+            1.0
+        };
+
+        if opacity > 0.0 {
+            self.paint_titlebar(ui, ctx, bar, opacity, shown, layout.auto_hide || self.titlebar_auto_mode(), maximized);
+        }
+
+        // Without the system frame the edges need their own resize grips.
+        if !maximized {
+            resize_grips(ui, ctx, full);
+
+            // A hairline instead of the system border, so the window's edge shows.
+            ui.painter().rect_stroke(
+                full.shrink(0.5),
+                0.0,
+                egui::Stroke::new(1.0, egui::Color32::from_gray(58)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_titlebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        bar: Rect,
+        opacity: f32,
+        interactive: bool,
+        show_lock: bool,
+        maximized: bool,
+    ) {
+        let painter = ui.painter().clone();
+        let fade = |color: egui::Color32| color.gamma_multiply(opacity);
+        let text_color = fade(egui::Color32::from_gray(225));
+
+        painter.rect_filled(bar, 0.0, fade(egui::Color32::from_gray(34)));
+        painter.line_segment(
+            [bar.left_bottom() + Vec2::new(0.0, -0.5), bar.right_bottom() + Vec2::new(0.0, -0.5)],
+            egui::Stroke::new(1.0, fade(egui::Color32::from_gray(52))),
+        );
+
+        // Buttons from the right: close, maximise / restore, minimise, then Lock.
+        let mut right = bar.right();
+        let mut button = |id: &str| {
+            let rect = Rect::from_min_max(Pos2::new(right - BUTTON_WIDTH, bar.top()), Pos2::new(right, bar.bottom()));
+            right -= BUTTON_WIDTH;
+            let response = interactive.then(|| ui.interact(rect, egui::Id::new(("yuva-titlebar", id)), egui::Sense::click()));
+            (rect, response)
+        };
+
+        let (close_rect, close) = button("close");
+        let (max_rect, max) = button("maximize");
+        let (min_rect, min) = button("minimize");
+
+        let hovered = |response: &Option<egui::Response>| response.as_ref().is_some_and(egui::Response::hovered);
+
+        if hovered(&close) {
+            painter.rect_filled(close_rect, 0.0, fade(egui::Color32::from_rgb(196, 43, 28)));
+        }
+        for (rect, response) in [(max_rect, &max), (min_rect, &min)] {
+            if hovered(response) {
+                painter.rect_filled(rect, 0.0, fade(egui::Color32::from_gray(62)));
+            }
+        }
+
+        let stroke = egui::Stroke::new(1.0, text_color);
+
+        // Close: an X.
+        let c = close_rect.center();
+        painter.line_segment([c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)], stroke);
+        painter.line_segment([c + Vec2::new(-5.0, 5.0), c + Vec2::new(5.0, -5.0)], stroke);
+
+        // Maximise: a square; restore: two overlapping squares.
+        let c = max_rect.center();
+        if maximized {
+            let back = Rect::from_center_size(c + Vec2::new(2.0, -2.0), Vec2::splat(8.0));
+            let front = Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::splat(8.0));
+            painter.line_segment([back.left_top(), back.right_top()], stroke);
+            painter.line_segment([back.right_top(), back.right_bottom()], stroke);
+            painter.rect_filled(front, 0.0, fade(if hovered(&max) { egui::Color32::from_gray(62) } else { egui::Color32::from_gray(34) }));
+            painter.rect_stroke(front, 0.0, stroke, egui::StrokeKind::Middle);
+        } else {
+            painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(10.0)), 0.0, stroke, egui::StrokeKind::Middle);
+        }
+
+        // Minimise: a line.
+        let c = min_rect.center();
+        painter.line_segment([c + Vec2::new(-5.0, 0.5), c + Vec2::new(5.0, 0.5)], stroke);
+
+        // Lock (pictures and videos only): text and a round light, like Honeyview's.
+        let mut lock_response = None;
+        let mut title_right = right - 8.0;
+
+        if show_lock {
+            let galley = painter.layout_no_wrap("Lock".to_owned(), FontId::proportional(14.0), text_color);
+            let width = 12.0 + galley.size().x + 8.0 + 12.0 + 12.0;
+            let rect = Rect::from_min_max(Pos2::new(right - width - 6.0, bar.top() + 4.0), Pos2::new(right - 6.0, bar.bottom() - 4.0));
+            let response = interactive.then(|| ui.interact(rect, egui::Id::new(("yuva-titlebar", "lock")), egui::Sense::click()));
+
+            if hovered(&response) {
+                painter.rect_filled(rect, 4.0, fade(egui::Color32::from_gray(62)));
+            }
+
+            let text_pos = Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0);
+            painter.galley(text_pos, galley.clone(), text_color);
+
+            let light = Pos2::new(rect.right() - 12.0 - 6.0, rect.center().y);
+            let locked = self.settings.titlebar_locked;
+            let fill = if locked { egui::Color32::from_rgb(110, 160, 230) } else { egui::Color32::from_gray(90) };
+            painter.circle_filled(light, 6.0, fade(fill));
+
+            title_right = rect.left() - 8.0;
+            lock_response = response;
+        }
+
+        // Icon and title.
+        if self.titlebar.icon.is_none() {
+            self.titlebar.icon = window_icon().map(|icon| {
+                let image = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+                ctx.load_texture("yuva-titlebar-icon", image, egui::TextureOptions::LINEAR)
+            });
+        }
+
+        let mut title_left = bar.left() + 10.0;
+        if let Some(icon) = &self.titlebar.icon {
+            let rect = Rect::from_center_size(Pos2::new(title_left + 9.0, bar.center().y), Vec2::splat(18.0));
+            painter.image(icon.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), fade(egui::Color32::WHITE));
+            title_left += 26.0;
+        }
+
+        // The empty part of the bar moves the window; double-click maximises.
+        if interactive {
+            let drag_rect = Rect::from_min_max(bar.min, Pos2::new(title_right.max(bar.left()), bar.bottom()));
+            let drag = ui.interact(drag_rect, egui::Id::new(("yuva-titlebar", "drag")), egui::Sense::click_and_drag());
+
+            if drag.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if drag.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
+
+        let title = self.last_title.clone();
+        let space = (title_right - title_left).max(0.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(title, FontId::proportional(14.0), text_color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(space);
+        let galley = painter.layout_job(job);
+        painter.galley(Pos2::new(title_left, bar.center().y - galley.size().y / 2.0), galley, text_color);
+
+        // Clicks.
+        if close.as_ref().is_some_and(egui::Response::clicked) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if max.as_ref().is_some_and(egui::Response::clicked) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if min.as_ref().is_some_and(egui::Response::clicked) {
+            self.titlebar.revealed = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        } else if lock_response.as_ref().is_some_and(egui::Response::clicked) {
+            self.settings.titlebar_locked = !self.settings.titlebar_locked;
+            // Unlocked with the pointer on the bar: it stays until the pointer leaves.
+            self.titlebar.revealed = true;
+            ctx.request_repaint();
+        }
+
+        if let Some(response) = lock_response {
+            response.on_hover_text("Keep the titlebar; the picture moves down below it (L)");
+        }
+    }
+}
+
+fn window_fullscreen(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().fullscreen == Some(true))
+}
+
+/// Invisible grips along the edges and corners that resize the window.
+fn resize_grips(ui: &mut egui::Ui, ctx: &egui::Context, full: Rect) {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+
+    let (l, r, t, b) = (full.left(), full.right(), full.top(), full.bottom());
+
+    let grips = [
+        (Rect::from_min_max(Pos2::new(l + CORNER, t), Pos2::new(r - CORNER, t + EDGE)), D::North, C::ResizeNorth),
+        (Rect::from_min_max(Pos2::new(l + CORNER, b - EDGE), Pos2::new(r - CORNER, b)), D::South, C::ResizeSouth),
+        (Rect::from_min_max(Pos2::new(l, t + CORNER), Pos2::new(l + EDGE, b - CORNER)), D::West, C::ResizeWest),
+        (Rect::from_min_max(Pos2::new(r - EDGE, t + CORNER), Pos2::new(r, b - CORNER)), D::East, C::ResizeEast),
+        (Rect::from_min_max(Pos2::new(l, t), Pos2::new(l + CORNER, t + EDGE)), D::NorthWest, C::ResizeNorthWest),
+        (Rect::from_min_max(Pos2::new(l, t), Pos2::new(l + EDGE, t + CORNER)), D::NorthWest, C::ResizeNorthWest),
+        (Rect::from_min_max(Pos2::new(r - CORNER, t), Pos2::new(r, t + EDGE)), D::NorthEast, C::ResizeNorthEast),
+        (Rect::from_min_max(Pos2::new(r - EDGE, t), Pos2::new(r, t + CORNER)), D::NorthEast, C::ResizeNorthEast),
+        (Rect::from_min_max(Pos2::new(l, b - EDGE), Pos2::new(l + CORNER, b)), D::SouthWest, C::ResizeSouthWest),
+        (Rect::from_min_max(Pos2::new(l, b - CORNER), Pos2::new(l + EDGE, b)), D::SouthWest, C::ResizeSouthWest),
+        (Rect::from_min_max(Pos2::new(r - CORNER, b - EDGE), Pos2::new(r, b)), D::SouthEast, C::ResizeSouthEast),
+        (Rect::from_min_max(Pos2::new(r - EDGE, b - CORNER), Pos2::new(r, b)), D::SouthEast, C::ResizeSouthEast),
+    ];
+
+    for (index, (rect, direction, cursor)) in grips.into_iter().enumerate() {
+        let response = ui.interact(rect, egui::Id::new(("yuva-resize", index)), egui::Sense::drag());
+
+        if response.hovered() || response.dragged() {
+            ctx.set_cursor_icon(cursor);
+        }
+
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+    }
+}

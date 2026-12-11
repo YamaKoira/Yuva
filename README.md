@@ -11,6 +11,7 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
 - **Folder view (G) with Details, List and Icons layouts.** Icons shows thumbnails, videos included through ffmpeg (Ctrl + mouse wheel changes the size); the layout is remembered. Folders show the custom icons and the "has loose files" marker set in [Yile](https://github.com/YamaKoira/Yile), read from the folder's own hidden `.yuva` folder or the drive's icon index (the folder's own wins), and Yile's default folder icons.
 - **Fast folder navigation.** Use the arrow keys, or the previous/next buttons in the top-left corner (Fit and Gallery sit in the top-right corner), to move between images in the same folder. **Right-click** the previous/next buttons to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
+- **Room for the picture.** Yuva draws its own titlebar and hides it over pictures and videos, so the media reaches the top of the window. Touch the top edge and the bar fades in over the picture; it goes away as soon as the pointer leaves it. **Lock** (or **L**) keeps it showing and moves the picture down below it, without resizing the window. The folder view, the empty window and Music mode always show it. Settings > General > Use the system titlebar brings back the normal one.
 - **Zoom and pan.** Zoom with the mouse wheel, zooming around the cursor; drag to pan when zoomed in. Fit the image to the window again at any time.
 - **Animated images.** GIF and animated WebP files play in the viewer.
 - **Useful file operations.** Rename files, move them to the Recycle Bin, or permanently delete them after confirmation.
@@ -179,6 +180,8 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | Folder view keys | **Up / Down / PageUp / PageDown / Home / End** move (with **Shift**: extend the selection), **F2** rename, **Delete** move to trash, **Shift+Delete** delete, **Insert** copy to favorites, **Alt+Enter** properties, **F5** refresh |
 | Folder view: right-click | Menu for the selected files: open, open in new instance, copy to favorites, rotate, open in editor, rename, delete / trash, copy path, show in file manager, properties |
 | Folder view: drag | Drag the selected files out of the window (Windows). Hold **Ctrl** to copy instead of move |
+| Top edge of the window | Titlebar: fades in over the picture. Drag it to move the window, double-click to maximise |
+| **L** or **Lock** in the titlebar | Keep the titlebar showing; the picture moves down below it (remembered) |
 | **S** | Open Settings |
 | **F1** | Open the controls reference |
 | **Esc** or **middle-click** | Close Yuva |
@@ -189,6 +192,7 @@ The built-in **Settings → Controls** page also lists the controls, including t
 
 Open Settings with **S**. Available options include:
 
+- Yuva's own titlebar (hides over pictures and videos) or the system titlebar.
 - Solid or checkerboard background, including a custom solid colour in hex format.
 - Favorites destination folder.
 - Image editor path and video editor path.

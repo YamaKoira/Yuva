@@ -116,6 +116,10 @@ pub(crate) struct Settings {
     pub(crate) music_repeat: crate::music::Repeat,
     /// Music mode's own window: [x, y, width, height] in points (pictures and videos keep theirs).
     pub(crate) music_window: Option<[f32; 4]>,
+    /// The system titlebar instead of Yuva's own (which hides over pictures and videos).
+    pub(crate) system_titlebar: bool,
+    /// Yuva's titlebar stays over pictures and videos, which move down below it (Lock / L).
+    pub(crate) titlebar_locked: bool,
 }
 
 impl Default for Settings {
@@ -154,6 +158,8 @@ impl Default for Settings {
             music_shuffle: false,
             music_repeat: crate::music::Repeat::Off,
             music_window: None,
+            system_titlebar: false,
+            titlebar_locked: false,
         }
     }
 }
