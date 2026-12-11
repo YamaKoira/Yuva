@@ -123,7 +123,7 @@ Check the licensing terms of the specific mpv build before redistributing binari
 
 ## Music mode
 
-Start Yuva with one or more sound files (MP3, FLAC, WAV, OGG, Opus, M4A, AAC, WMA, AIFF, APE, WavPack, MKA) and it opens in Music mode instead of the image viewer: `yuva song.mp3 other.flac`. With `--queue` the songs are added to the end of the queue instead of played at once.
+Start Yuva with one or more sound files (MP3, FLAC, WAV, OGG, Opus, M4A, AAC, WMA, AIFF, APE, WavPack, MKA) and it opens in Music mode instead of the image viewer: `yuva song.mp3 other.flac`. With `--queue` the songs are added to the end of the queue instead of played at once. With `--music`, folders can be given too: their songs are played folder by folder in name order (up to 10 levels down and 10 000 songs), which is what Yile's "Play in Yuva" on a folder does.
 
 - The player shows the song's embedded cover (or a drawn note), title, artist and album from its tags, a seek bar, previous / play-pause / next, shuffle, repeat (off / all / this song) and volume. Shuffle, repeat and volume are remembered.
 - There is one music player: songs opened while it runs (double-click, "Open with", Yile's "Play in Yuva" / "Add to queue") go to it instead of opening another Yuva. Pictures and videos still open a new window each time.

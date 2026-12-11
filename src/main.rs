@@ -755,6 +755,7 @@ fn main() -> eframe::Result {
     let mut debug = false;
     let mut no_vsync = false;
     let mut queue = false;
+    let mut music = false;
     let mut paths: Vec<PathBuf> = Vec::new();
 
     for arg in std::env::args_os().skip(1) {
@@ -764,6 +765,9 @@ fn main() -> eframe::Result {
             no_vsync = true;
         } else if arg == "--queue" {
             queue = true;
+        } else if arg == "--music" {
+            // Music mode whatever the paths are (folders: the songs in them).
+            music = true;
         } else {
             paths.push(PathBuf::from(arg));
         }
@@ -771,10 +775,15 @@ fn main() -> eframe::Result {
 
     // Sound files open Music mode (all of them); anything else opens the
     // first file in the viewer, as before.
-    let music_songs: Option<Vec<PathBuf>> = paths
-        .first()
-        .is_some_and(|first| video::is_audio_path(first))
-        .then(|| paths.iter().filter(|path| video::is_audio_path(path)).cloned().collect());
+    let music_songs: Option<Vec<PathBuf>> = if music {
+        // Folders and songs; the music Yuva looks inside the folders.
+        Some(paths.iter().filter(|path| path.is_dir() || video::is_audio_path(path)).cloned().collect())
+    } else {
+        paths
+            .first()
+            .is_some_and(|first| video::is_audio_path(first))
+            .then(|| paths.iter().filter(|path| video::is_audio_path(path)).cloned().collect())
+    };
     let path = if music_songs.is_some() { None } else { paths.first().cloned() };
 
     // Keep the guard alive for the entire application lifetime.

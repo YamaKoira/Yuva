@@ -506,6 +506,10 @@ impl MusicMode {
                         crate::files::sort_by_name(&mut queue);
                     }
 
+                    // Folders (Yile's "Play in Yuva" on a folder): the songs inside them.
+                    let play = expand_folders(play);
+                    let queue = expand_folders(queue);
+
                     if !play.is_empty() {
                         play_paths(&shared, commands.as_ref(), play);
                     }
@@ -576,6 +580,81 @@ fn enqueue_paths(shared: &Arc<Mutex<Shared>>, commands: Option<&Sender<Command>>
 
     if let (true, Some(&id), Some(commands)) = (idle, added.first(), commands) {
         let _ = commands.send(Command::Play(id, true));
+    }
+}
+
+/// How deep into folders the songs are looked for, and how many at most.
+const FOLDER_DEPTH: usize = 10;
+const FOLDER_SONGS: usize = 10_000;
+
+/// Folders become the sound files in them: folder by folder in name order (a
+/// folder's own songs, then its subfolders), so artists and albums keep their
+/// order. Hidden folders, `.yuva` and links are skipped.
+pub(crate) fn expand_folders(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut songs = Vec::new();
+
+    for path in paths {
+        if songs.len() >= FOLDER_SONGS {
+            break;
+        }
+
+        if path.is_dir() {
+            let before = songs.len();
+            walk_folder(&path, 0, &mut songs);
+            tracing::info!(folder = %path.display(), songs = songs.len() - before, "Songs from a folder");
+        } else if crate::video::is_audio_path(&path) {
+            songs.push(path);
+        }
+    }
+
+    if songs.len() >= FOLDER_SONGS {
+        tracing::warn!(limit = FOLDER_SONGS, "Stopped at the song limit");
+        songs.truncate(FOLDER_SONGS);
+    }
+
+    songs
+}
+
+fn walk_folder(dir: &Path, depth: usize, songs: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+
+        if name.starts_with('.') {
+            continue;
+        }
+
+        // From the folder listing itself: links and junctions are not followed.
+        let Ok(kind) = entry.file_type() else { continue };
+
+        if kind.is_dir() {
+            folders.push(entry.path());
+        } else if kind.is_file() && crate::video::is_audio_path(&entry.path()) {
+            files.push(entry.path());
+        }
+    }
+
+    crate::files::sort_by_name(&mut files);
+    crate::files::sort_by_name(&mut folders);
+    songs.extend(files);
+
+    if depth + 1 >= FOLDER_DEPTH {
+        return;
+    }
+
+    for folder in folders {
+        if songs.len() >= FOLDER_SONGS {
+            return;
+        }
+
+        walk_folder(&folder, depth + 1, songs);
     }
 }
 
@@ -1963,6 +2042,35 @@ mod tests {
         assert_eq!(seen.len(), 5);
         // Repeat All starts a new round.
         assert!(queue.next(true, Repeat::All, true).is_some());
+    }
+
+    #[test]
+    fn folders_become_their_songs_in_order() {
+        let root = std::env::temp_dir().join(format!("yuva-music-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in [
+            "B/Band Two/02 b.mp3",
+            "B/Band Two/01 a.flac",
+            "B/Band One/Album/01 x.ogg",
+            "B/Band One/cover.jpg",
+            "B/Band One/00 single.mp3",
+            "B/.hidden/no.mp3",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+        }
+
+        let songs = expand_folders(vec![root.join("B")]);
+        let names: Vec<String> = songs
+            .iter()
+            .map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            names,
+            ["B/Band One/00 single.mp3", "B/Band One/Album/01 x.ogg", "B/Band Two/01 a.flac", "B/Band Two/02 b.mp3"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
