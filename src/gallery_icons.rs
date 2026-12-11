@@ -20,6 +20,8 @@ use std::sync::{Condvar, mpsc::Receiver};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const THUMB_PX: u32 = 256;
+/// The arrow on the ".." folder (lives in the project folder next to the navigation arrows).
+const UP_ARROW_PNG: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/up-arrow-white-192.png"));
 const MAX_THUMBS: usize = 600;
 const THUMB_WORKERS: usize = 2;
 /// A thumbnail that couldn't be made is tried again after this long (a freshly cut clip may still be being
@@ -55,15 +57,16 @@ pub(crate) fn paint_icon(p: &Painter, rect: Rect, kind: IconKind, ext: &str, dim
         let base = kind_color(kind);
         let r = rect.shrink2(Vec2::new(w * 0.04, h * 0.1));
         let round = CornerRadius::same((w * 0.09).round().clamp(0.0, 255.0) as u8);
-        let tab = Rect::from_min_size(r.min, Vec2::new(r.width() * 0.42, r.height() * 0.3));
-        // Only the tab's top corners are round: its bottom runs straight into the back, so the left edge is one clean
-        // line (rounded bottom corners left little notches where the two meet).
+        // The tab ends exactly where the back starts (they don't overlap), and the back's top-left corner is square,
+        // so the left edge is one straight line and a dimmed (see-through) folder shows no lighter band.
+        let back_top = r.top() + r.height() * 0.14;
+        let tab = Rect::from_min_max(r.min, Pos2::new(r.left() + r.width() * 0.42, back_top));
         // The darker back, fully opaque: tab and back overlap, and a see-through shade showed a lighter band there.
         let back_color = Color32::from_rgb((base.r() as f32 * 0.72) as u8, (base.g() as f32 * 0.72) as u8, (base.b() as f32 * 0.72) as u8);
         let tab_round = CornerRadius { nw: round.nw, ne: round.ne, sw: 0, se: 0 };
         p.rect_filled(tab, tab_round, m(back_color));
-        let back = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.14), r.max);
-        p.rect_filled(back, round, m(back_color));
+        let back = Rect::from_min_max(Pos2::new(r.left(), back_top), r.max);
+        p.rect_filled(back, CornerRadius { nw: 0, ..round }, m(back_color));
 
         if loose {
             let (l, rr) = (r.left() + r.width() * 0.2, r.right() - r.width() * 0.16);
@@ -431,6 +434,7 @@ pub(crate) struct GalleryIcons {
     failed: HashMap<PathBuf, ((u64, u64), Instant)>,
     thumb_queue: Arc<(Mutex<ThumbQueue>, Condvar)>,
     frame: u64,
+    up_arrow: Option<TextureHandle>,
 }
 
 fn wake(ctx: &egui::Context) -> impl Fn() + Send + Clone + 'static {
@@ -548,6 +552,12 @@ impl GalleryIcons {
         }
 
         let _ = folder_tx.send(FolderJob::Defaults);
+        let up_arrow = image::load_from_memory(UP_ARROW_PNG).ok().map(|img| {
+            let img = img.to_rgba8();
+            let image = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+            let opts = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
+            ctx.load_texture("gallery-up-arrow", image, opts)
+        });
 
         GalleryIcons {
             folder_tx,
@@ -560,6 +570,7 @@ impl GalleryIcons {
             failed: HashMap::new(),
             thumb_queue,
             frame: 0,
+            up_arrow,
         }
     }
 
@@ -685,6 +696,18 @@ impl GalleryIcons {
         let entry = self.thumbs.get_mut(path)?;
         entry.2 = frame;
         entry.1.as_ref()
+    }
+
+    /// The ".." entry: a dimmed folder with the up arrow on its front.
+    pub(crate) fn paint_parent(&self, p: &Painter, rect: Rect) {
+        paint_icon(p, rect, IconKind::Folder, "", true, false);
+        if let Some(arrow) = &self.up_arrow {
+            // Centred on the folder's front (its lower part).
+            let side = rect.width().min(rect.height()) * 0.46;
+            let center = Pos2::new(rect.center().x, rect.top() + rect.height() * 0.6);
+            let at = Rect::from_center_size(center, Vec2::splat(side));
+            p.image(arrow.id(), at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(235));
+        }
     }
 
     /// Paints a folder's icon into `rect`.

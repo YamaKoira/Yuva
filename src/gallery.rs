@@ -541,16 +541,6 @@ fn elided(painter: &egui::Painter, text: &str, width: f32, font: FontId, color: 
     painter.layout_job(job)
 }
 
-/// An arrow pointing up on the ".." folder.
-fn paint_up_arrow(painter: &egui::Painter, at: Rect) {
-    let c = Pos2::new(at.center().x, at.center().y + at.height() * 0.08);
-    let s = at.width() * 0.2;
-    let stroke = egui::Stroke::new((at.width() * 0.08).clamp(1.5, 6.0), egui::Color32::from_gray(235));
-    painter.line_segment([Pos2::new(c.x, c.y + s), Pos2::new(c.x, c.y - s)], stroke);
-    painter.line_segment([Pos2::new(c.x - s * 0.8, c.y - s * 0.2), Pos2::new(c.x, c.y - s)], stroke);
-    painter.line_segment([Pos2::new(c.x + s * 0.8, c.y - s * 0.2), Pos2::new(c.x, c.y - s)], stroke);
-}
-
 /// A small play triangle in the corner of a video thumbnail.
 fn paint_play_mark(painter: &egui::Painter, shown: Rect) {
     let r = (shown.width().min(shown.height()) * 0.16).clamp(7.0, 16.0);
@@ -1646,10 +1636,7 @@ impl Yuva {
 
                     // The icon: folder (custom picture, loose marker), thumbnail, or file-type drawing.
                     let paint_small = |icons: &mut gallery_icons::GalleryIcons, at: Rect| match entry.kind {
-                        EntryKind::Parent => {
-                            gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Folder, "", true, false);
-                            paint_up_arrow(&painter, at);
-                        }
+                        EntryKind::Parent => icons.paint_parent(&painter, at),
                         EntryKind::Folder => icons.paint_folder(&painter, at, &entry.path, entry.modified, marker, false),
                         EntryKind::Image => gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Image, &ext, false, false),
                         EntryKind::Video => gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Video, &ext, false, false),

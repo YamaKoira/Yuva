@@ -204,6 +204,9 @@ pub(crate) struct EditorState {
     preview: bool,
     copy_result: bool,
     audio_copy: bool,
+    /// Leave the sound out (Yut's `m`). Not remembered: muting is the odd case, so it starts unticked every
+    /// time the Editor opens.
+    pub(crate) mute: bool,
     /// "Crop the video": the box on the video is shown and passed to Yut.
     /// Not remembered, so every session starts without cropping.
     pub(crate) crop_enabled: bool,
@@ -235,6 +238,7 @@ impl Default for EditorState {
             preview: false,
             copy_result: true,
             audio_copy: true,
+            mute: false,
             crop_enabled: false,
             crop: None,
             copy_task: None,
@@ -358,7 +362,10 @@ impl EditorState {
             args.push(crop.yut_arg());
         }
 
-        if self.audio_copy {
+        // Muting wins over copying the audio (there's none left to copy); an audio-only format can't be muted.
+        if self.mute && !audio_only {
+            args.push("m".to_owned());
+        } else if self.audio_copy {
             args.push("ac".to_owned());
         }
 
@@ -1143,6 +1150,8 @@ impl Yuva {
 
     pub(crate) fn show_editor(&mut self, ctx: &egui::Context) {
         if !self.editor.open {
+            // Closed (any way): Mute starts unticked next time.
+            self.editor.mute = false;
             return;
         }
 
@@ -1333,7 +1342,14 @@ impl Yuva {
                     editor.format.allows_h265(),
                     egui::Checkbox::new(&mut editor.h265, "H.265 instead of H.264"),
                 );
-                ui.checkbox(&mut editor.audio_copy, "Copy the audio as it is (no re-encode)")
+                let audio_only_format = matches!(
+                    editor.format,
+                    EditFormat::Opus | EditFormat::Flac | EditFormat::Mp3 | EditFormat::M4a | EditFormat::Ogg | EditFormat::Wav
+                );
+                ui.add_enabled(!audio_only_format, egui::Checkbox::new(&mut editor.mute, "Mute (leave the sound out)"))
+                    .on_hover_text("The clip gets no sound track at all")
+                    .on_disabled_hover_text("Sound-only formats can't be muted");
+                ui.add_enabled(!editor.mute || audio_only_format, egui::Checkbox::new(&mut editor.audio_copy, "Copy the audio as it is (no re-encode)"))
                     .on_hover_text("If the format can't hold the original audio, Yut re-encodes it and warns");
                 ui.checkbox(&mut editor.dc, "Also make a Discord-sized copy (about 19 MB)");
                 ui.checkbox(&mut editor.new_folder, "Put the results in a \"cut\" folder");
@@ -1478,6 +1494,16 @@ mod crop_arg_tests {
         editor.crop = Some(crop);
         // Crop box set but "Crop the video" off: not passed.
         assert!(!editor.args(path).unwrap().contains(&"c".to_owned()));
+
+        // Mute replaces ac; with a sound-only format it isn't passed.
+        editor.mute = true;
+        let args = editor.args(path).unwrap();
+        assert!(args.contains(&"m".to_owned()) && !args.contains(&"ac".to_owned()));
+        editor.format = EditFormat::Mp3;
+        let args = editor.args(path).unwrap();
+        assert!(!args.contains(&"m".to_owned()) && args.contains(&"ac".to_owned()));
+        editor.format = EditFormat::Same;
+        editor.mute = false;
 
         editor.crop_enabled = true;
         let args = editor.args(path).unwrap();
