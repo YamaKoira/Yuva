@@ -13,8 +13,8 @@ use super::*;
 /// Height of the bar.
 pub(crate) const BAR_HEIGHT: f32 = 32.0;
 
-/// How close to the top edge the pointer must be to bring the bar in.
-const TRIGGER_HEIGHT: f32 = 6.0;
+/// The pointer anywhere in the bar's own height brings it in.
+const TRIGGER_HEIGHT: f32 = BAR_HEIGHT;
 
 /// Fade in / out (seconds). Out is quicker: it shouldn't linger.
 const FADE_IN: f32 = 0.12;
@@ -44,7 +44,18 @@ pub(crate) struct TitleBar {
     /// The decorations last sent to the window (to follow the setting at once).
     applied_system: Option<bool>,
     /// The bar is showing because the pointer came to the top (auto-hide mode).
-    revealed: bool,
+    pub(crate) revealed: bool,
+    /// How far the bar is faded in over the picture (0 when it isn't over the picture).
+    fade: f32,
+    /// The image counter pill this frame: the pointer on it neither brings the bar in nor sends it away.
+    pub(crate) pill_rect: Option<Rect>,
+}
+
+impl TitleBar {
+    /// How far things in the picture's top-left corner move down while the bar shows over it.
+    pub(crate) fn overlay_offset(&self) -> f32 {
+        BAR_HEIGHT * self.fade
+    }
 }
 
 impl Yuva {
@@ -58,7 +69,11 @@ impl Yuva {
             self.titlebar.applied_system = Some(self.settings.system_titlebar);
         }
 
+        self.titlebar.pill_rect = None;
+
         if self.settings.system_titlebar || window_fullscreen(ctx) {
+            self.titlebar.fade = 0.0;
+            self.titlebar.revealed = false;
             return BarLayout { full, content: full, auto_hide: false };
         }
 
@@ -112,8 +127,12 @@ impl Yuva {
                 (pointer, pressed_elsewhere)
             });
 
+            let on_pill = |p: Pos2| self.titlebar.pill_rect.is_some_and(|pill| pill.contains(p));
+
             self.titlebar.revealed = match pointer {
                 Some(_) if pressed_elsewhere => false,
+                // On the pill: keep things as they are (so its pin can be clicked).
+                Some(p) if on_pill(p) => self.titlebar.revealed,
                 Some(p) if p.y < full.min.y + TRIGGER_HEIGHT && full.x_range().contains(p.x) => true,
                 Some(p) if self.titlebar.revealed => bar.contains(p),
                 _ => false,
@@ -131,6 +150,8 @@ impl Yuva {
             1.0
         };
 
+        self.titlebar.fade = if layout.auto_hide { opacity } else { 0.0 };
+
         if opacity > 0.0 {
             self.paint_titlebar(ui, ctx, bar, opacity, shown, layout.auto_hide || self.titlebar_auto_mode(), maximized);
         }
@@ -138,14 +159,6 @@ impl Yuva {
         // Without the system frame the edges need their own resize grips.
         if !maximized {
             resize_grips(ui, ctx, full);
-
-            // A hairline instead of the system border, so the window's edge shows.
-            ui.painter().rect_stroke(
-                full.shrink(0.5),
-                0.0,
-                egui::Stroke::new(1.0, egui::Color32::from_gray(58)),
-                egui::StrokeKind::Inside,
-            );
         }
     }
 
@@ -271,7 +284,7 @@ impl Yuva {
             }
         }
 
-        let title = self.last_title.clone();
+        let title = if self.music.is_some() { self.last_title.clone() } else { self.bar_title.clone() };
         let space = (title_right - title_left).max(0.0);
         let mut job = egui::text::LayoutJob::simple_singleline(title, FontId::proportional(14.0), text_color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(space);

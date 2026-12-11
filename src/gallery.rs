@@ -314,7 +314,7 @@ fn gallery_menu(ui: &mut egui::Ui, info: &MenuInfo, action: &mut Option<GalleryA
                 }
             });
 
-            if ui.button(with_count("Open in editor")).clicked() {
+            if ui.button(with_count("Open in external editor")).clicked() {
                 *action = Some(GalleryAction::Edit(info.files.clone()));
                 ui.close();
             }
@@ -1622,25 +1622,34 @@ impl Yuva {
                     );
 
                     let selected = gallery.selection.contains(&entry.path);
-                    let fill = if selected {
-                        Some(egui::Color32::from_rgb(46, 72, 120))
-                    } else if gallery.selected == Some(index) {
-                        Some(egui::Color32::from_rgb(38, 50, 74))
-                    } else if response.hovered() {
-                        Some(egui::Color32::from_gray(46))
-                    } else if view == GalleryView::Details && index % 2 == 1 {
-                        Some(egui::Color32::from_gray(28))
-                    } else {
-                        None
-                    };
+                    let cursor = gallery.selected == Some(index);
+
+                    // Hover and selection fade in and out (briefly, as in Yile: clicks still feel immediate).
+                    let fade_id = egui::Id::new(("yuva-gallery-fade", &entry.path));
+                    let hover_t = ctx.animate_bool_with_time(fade_id.with("hover"), response.hovered() && !selected && !cursor, 0.10);
+                    let cursor_t = ctx.animate_bool_with_time(fade_id.with("cursor"), cursor && !selected, 0.08);
+                    let select_t = ctx.animate_bool_with_time(fade_id.with("select"), selected, 0.08);
 
                     let painter = ui.painter().clone();
-                    if let Some(fill) = fill {
+                    let fill_shape = |fill: egui::Color32| {
                         if view == GalleryView::Details {
                             painter.rect_filled(cell, 0.0, fill);
                         } else {
                             painter.rect_filled(cell.shrink(2.0), 6.0, fill);
                         }
+                    };
+
+                    if view == GalleryView::Details && index % 2 == 1 {
+                        fill_shape(egui::Color32::from_gray(28));
+                    }
+                    if hover_t > 0.0 {
+                        fill_shape(egui::Color32::from_gray(46).gamma_multiply(hover_t));
+                    }
+                    if cursor_t > 0.0 {
+                        fill_shape(egui::Color32::from_rgb(38, 50, 74).gamma_multiply(cursor_t));
+                    }
+                    if select_t > 0.0 {
+                        fill_shape(egui::Color32::from_rgb(46, 72, 120).gamma_multiply(select_t));
                     }
 
                     let ext = entry
@@ -1711,11 +1720,15 @@ impl Yuva {
                             } else {
                                 None
                             };
+                            // Thumbnails fade in as they arrive (those already there when the row scrolls in don't).
+                            let thumb_t = ctx.animate_bool_with_time(fade_id.with("thumb"), thumb.is_some(), 0.15);
                             match thumb {
                                 Some(tex) => {
-                                    let shown = gallery_icons::paint_fitted(&painter, icon, &tex, false);
+                                    let mut faded = painter.clone();
+                                    faded.set_opacity(thumb_t);
+                                    let shown = gallery_icons::paint_fitted(&faded, icon, &tex, false);
                                     if entry.kind == EntryKind::Video && !video::is_audio_path(&entry.path) {
-                                        paint_play_mark(&painter, shown);
+                                        paint_play_mark(&faded, shown);
                                     }
                                 }
                                 None => paint_small(&mut icons, icon),

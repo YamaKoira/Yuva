@@ -13,7 +13,9 @@ impl Yuva {
         }
 
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.image_crop.is_some() {
+            if egui::Popup::is_any_open(ctx) {
+                // Escape with a right-click menu open closes just the menu (egui does that).
+            } else if self.image_crop.is_some() {
                 // Escape cancels a crop first.
                 self.image_crop = None;
                 ctx.request_repaint();

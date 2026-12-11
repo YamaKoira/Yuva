@@ -54,12 +54,14 @@ mod wallpaper;
 mod music;
 mod instance;
 mod titlebar;
+mod overlays;
 
 use convert::*;
 use crop::*;
 use decode::*;
 use editor::*;
 use titlebar::*;
+use overlays::*;
 use hq_scale::*;
 use favorites::*;
 use gallery::*;
@@ -114,18 +116,8 @@ const NOTICE_ERROR: Duration = Duration::from_millis(1800);
 /// Longest file name shown in the title bar before it is cut with "...".
 const MAX_TITLE_NAME_CHARS: usize = 40;
 
-/// Navigation arrows and the window icon are compiled into the program; the
-/// files live in the project folder next to build.bat.
-const ARROW_LEFT_PNG: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/left-arrow-white-192.png"
-));
-
-const ARROW_RIGHT_PNG: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/right-arrow-white-192.png"
-));
-
+/// The window icon is compiled into the program; the file lives in the project
+/// folder next to build.bat.
 const WINDOW_ICON_ICO: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/yuva.ico"));
 
 const SETTINGS_KEY: &str = "yuva-settings";
@@ -143,8 +135,8 @@ struct PendingMove {
 /// Every control, for the cheat sheet in the settings window.
 const CONTROLS: &[(&str, &str)] = &[
     ("Left / Right", "Previous / next image"),
-    ("Right-click the arrow buttons", "Previous / next folder"),
-    ("G or Gallery button", "Folder view (G or Image button: back)"),
+    ("Middle of the left / right side", "Click: previous / next image; right-click: previous / next folder (not while zoomed in)"),
+    ("G or Gallery (top of the right-click menu)", "Folder view (G or Image button: back)"),
     ("Up button / Backspace", "Up one folder (in the folder view)"),
     ("Folder view: path bar", "Click a folder to jump there; click empty space to type or paste a path"),
     ("Folder view: click / Ctrl+click / Shift+click", "Select; double-click or Enter opens"),
@@ -156,7 +148,7 @@ const CONTROLS: &[(&str, &str)] = &[
     ("Down or End", "Last image"),
     ("Mouse wheel", "Zoom at the cursor"),
     ("Drag (zoomed in)", "Pan the image"),
-    ("F, Fit button or double-click", "Fill the window with the image (again: back to normal)"),
+    ("F, Fit (top of the right-click menu) or double-click", "Fill the window with the image (again: back to normal)"),
     ("Drag (fitted)", "Drag the file out (Ctrl copies, Shift moves)"),
     ("Drop a file on Yuva", "Open that image"),
     ("R / Shift+R", "Rotate right / left and save (JPEG, PNG)"),
@@ -171,8 +163,9 @@ const CONTROLS: &[(&str, &str)] = &[
     ("Right-click", "Context menu"),
     ("S", "Settings"),
     ("F1", "This controls page"),
-    ("Top edge of the window", "Titlebar (shows over the picture; double-click it to maximise)"),
+    ("Top of the window", "Titlebar and image counter (show over the picture; double-click the bar to maximise)"),
     ("L or Lock in the titlebar", "Keep the titlebar; the picture moves down below it"),
+    ("Pin on the image counter", "Keep the counter showing (until Yuva closes)"),
     ("Esc or middle-click", "Close Yuva"),
 ];
 
@@ -282,6 +275,9 @@ enum MenuAction {
     RotateRight,
     RotateLeft,
     Crop,
+    Fit,
+    Gallery,
+    Editor,
     /// Set as wallpaper: every monitor (None) or one (Windows' monitor id).
     Wallpaper(Option<String>),
     WallpaperFit(wallpaper::Fit),
@@ -351,8 +347,12 @@ struct Yuva {
     window_logs: u8,
     /// Yuva's own titlebar (see titlebar.rs).
     titlebar: TitleBar,
-    arrow_left: Option<TextureHandle>,
-    arrow_right: Option<TextureHandle>,
+    /// The image counter pill (see overlays.rs).
+    counter: CounterPill,
+    /// "3 / 120" for the image on screen (None in the folder view or with one file).
+    position: Option<(usize, usize)>,
+    /// What Yuva's titlebar shows (the window title, without the count when the pill has it).
+    bar_title: String,
 
     gl: Option<Arc<eframe::glow::Context>>,
     gl_proc: Option<video::GlProc>,
@@ -459,8 +459,9 @@ impl Yuva {
             started: Instant::now(),
             window_logs: 0,
             titlebar: TitleBar::default(),
-            arrow_left: load_embedded_png(&cc.egui_ctx, "arrow-left", ARROW_LEFT_PNG),
-            arrow_right: load_embedded_png(&cc.egui_ctx, "arrow-right", ARROW_RIGHT_PNG),
+            counter: CounterPill::default(),
+            position: None,
+            bar_title: "Yuva".to_owned(),
             gl: cc.gl.clone(),
             gl_proc: cc.get_proc_address.clone(),
             video: None,

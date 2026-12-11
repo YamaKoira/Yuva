@@ -120,6 +120,8 @@ pub(crate) struct Settings {
     pub(crate) system_titlebar: bool,
     /// Yuva's titlebar stays over pictures and videos, which move down below it (Lock / L).
     pub(crate) titlebar_locked: bool,
+    /// "36 / 8374" pill in the top-left corner (with the titlebar, and briefly after each change).
+    pub(crate) counter_pill: bool,
 }
 
 impl Default for Settings {
@@ -160,6 +162,7 @@ impl Default for Settings {
             music_window: None,
             system_titlebar: false,
             titlebar_locked: false,
+            counter_pill: true,
         }
     }
 }

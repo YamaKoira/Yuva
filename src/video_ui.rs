@@ -260,11 +260,21 @@ impl Yuva {
             rect.right_bottom(),
         );
 
-        if !self.video_scrubbing && !pointer.is_some_and(|p| zone.contains(p)) {
+        // The bar fades in near the bottom and out when the pointer leaves.
+        let wanted = self.video_scrubbing || pointer.is_some_and(|p| zone.contains(p));
+        let opacity = ui.ctx().animate_value_with_time(
+            ui.id().with("video-controls-fade"),
+            wanted as u8 as f32,
+            if wanted { 0.12 } else { 0.2 },
+        );
+
+        if opacity <= 0.0 {
             return;
         }
 
-        let painter = ui.painter();
+        let mut faded = ui.painter().clone();
+        faded.set_opacity(opacity);
+        let painter = &faded;
         let white = egui::Color32::WHITE;
         let faint = egui::Color32::from_white_alpha(60);
         let highlight = egui::Color32::from_white_alpha(30);

@@ -32,8 +32,20 @@ impl Yuva {
                 _ => None,
             };
 
+            self.position = position;
+            // With the counter pill on, Yuva's own titlebar leaves the count to the pill.
+            self.bar_title = if self.settings.counter_pill {
+                window_title(self.title_path.as_deref(), None)
+            } else {
+                window_title(self.title_path.as_deref(), position)
+            };
             window_title(self.title_path.as_deref(), position)
         };
+
+        if self.gallery.is_some() {
+            self.position = None;
+            self.bar_title = title.clone();
+        }
 
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -254,7 +266,44 @@ impl Yuva {
         let mut action: Option<MenuAction> = None;
 
         if !modal {
+            let yut_enabled = self.settings.yut_enabled;
+
             response.context_menu(|ui| {
+                // Icon row on top (like Firefox's back / forward / reload).
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+
+                    if menu_icon_button(ui, "Fit: fill the window (F or double-click)", paint_fit_icon) {
+                        action = Some(MenuAction::Fit);
+                        ui.close();
+                    }
+
+                    if menu_icon_button(ui, "Gallery: folder view (G)", paint_gallery_icon) {
+                        action = Some(MenuAction::Gallery);
+                        ui.close();
+                    }
+                });
+
+                ui.separator();
+
+                // Same place for both: Crop on pictures, the Editor on videos.
+                if media_kind == MediaKind::Video {
+                    let editor = ui
+                        .add_enabled(yut_enabled, egui::Button::new("Editor (E)"))
+                        .on_hover_text("Cut a clip with Yut")
+                        .on_disabled_hover_text("Allow Yut in Settings > Video to use the Editor");
+
+                    if editor.clicked() {
+                        action = Some(MenuAction::Editor);
+                        ui.close();
+                    }
+                } else if ui.button("Crop (C)").clicked() {
+                    action = Some(MenuAction::Crop);
+                    ui.close();
+                }
+
+                ui.separator();
+
                 if ui.button("Open in new instance").clicked() {
                     action = Some(MenuAction::NewInstance);
                     ui.close();
@@ -293,14 +342,9 @@ impl Yuva {
                         }
                     });
 
-                    if ui.button("Crop (C)").clicked() {
-                        action = Some(MenuAction::Crop);
-                        ui.close();
-                    }
-
                     // Videos open in the video editor; images (animated ones
-                    // too) in the image editor.
-                    if ui.button("Open in editor").clicked() {
+                    // too) in the image editor (the programs set in Settings).
+                    if ui.button("Open in external editor").clicked() {
                         action = Some(if media_kind == MediaKind::Video {
                             MenuAction::EditVideo
                         } else {
@@ -394,6 +438,12 @@ impl Yuva {
             Some(MenuAction::RotateRight) => self.request_rotate(&ctx, true),
             Some(MenuAction::RotateLeft) => self.request_rotate(&ctx, false),
             Some(MenuAction::Crop) => self.request_crop(&ctx),
+            Some(MenuAction::Fit) => {
+                self.fill_requested = true;
+                ctx.request_repaint();
+            }
+            Some(MenuAction::Gallery) => self.open_gallery(&ctx, false),
+            Some(MenuAction::Editor) => self.toggle_editor(&ctx),
             Some(MenuAction::Wallpaper(monitor)) => self.request_wallpaper(&ctx, monitor),
             Some(MenuAction::WallpaperFit(fit)) => {
                 if let Err(error) = wallpaper::set_fit(fit) {
@@ -524,7 +574,7 @@ impl Yuva {
             }
         }
 
-        let painter = ui.painter();
+        let painter = &ui.painter().clone();
         let pointer = ctx.input(|i| i.pointer.hover_pos());
 
         // Top-left status pill: notice > rotating > converting > loading.
@@ -583,12 +633,16 @@ impl Yuva {
             None
         };
 
-        // The button row never moves. Status messages ("Loading...", "First
-        // image", ...) appear underneath it, so a message popping up can't shift
-        // the buttons while you are clicking through a folder.
+        // Top-left corner, from the top: the image counter, then status messages,
+        // then the conversion progress. While Yuva's titlebar shows over the
+        // picture, they slide down below it.
         let next_x = rect.min.x + 12.0;
-        let row_height = measure_pill(painter, Pos2::ZERO, "Fit").height();
-        let mut below_y = rect.min.y + 12.0 + row_height + 8.0;
+        let top = rect.min.y + self.titlebar.overlay_offset();
+        let mut below_y = top + 12.0;
+
+        if let Some(pill) = self.show_counter_pill(ui, &ctx, Pos2::new(rect.min.x, top), modal) {
+            below_y = pill.bottom() + 8.0;
+        }
 
         if let Some(text) = label {
             let pill = paint_pill(
@@ -599,15 +653,6 @@ impl Yuva {
             );
             below_y = pill.bottom() + 8.0;
         }
-
-        // Arrows hide in the top-left corner, Fit and Gallery in the top-right.
-        let left_zone = Rect::from_min_size(rect.min, Vec2::new(130.0, 56.0));
-        let right_zone = Rect::from_min_max(
-            Pos2::new(rect.right() - 200.0, rect.min.y),
-            Pos2::new(rect.right(), rect.min.y + 56.0),
-        );
-        let left_hovered = !modal && pointer.is_some_and(|p| left_zone.contains(p));
-        let right_hovered = !modal && pointer.is_some_and(|p| right_zone.contains(p));
 
         // Progress panel for long conversions, under the status message.
         if let Some(task) = &self.convert_task {
@@ -667,134 +712,9 @@ impl Yuva {
             }
         }
 
-        let pill_fill =
-            |hovered: bool| egui::Color32::from_gray(if hovered { 100 } else { 64 });
-
-        // Top-left: previous / next (shown even for a single image, so
-        // right-click can still jump folders). The arrow keys work as before.
-        if left_hovered && !self.files.is_empty() {
-            let side = row_height;
-            let top = rect.min.y + 12.0;
-
-            let previous_rect =
-                Rect::from_min_size(Pos2::new(next_x, top), Vec2::splat(side));
-            let next_rect = Rect::from_min_size(
-                Pos2::new(previous_rect.right() + 4.0, top),
-                Vec2::splat(side),
-            );
-
-            let previous_response = ui.interact(
-                previous_rect,
-                ui.id().with("previous-image"),
-                egui::Sense::click(),
-            );
-            let next_response = ui.interact(
-                next_rect,
-                ui.id().with("next-image"),
-                egui::Sense::click(),
-            );
-
-            let button_fill = |hovered: bool| if hovered { 100 } else { 64 };
-
-            paint_arrow(
-                painter,
-                previous_rect,
-                self.arrow_left.as_ref().map(|texture| texture.id()),
-                -1.0,
-                button_fill(previous_response.hovered()),
-            );
-            paint_arrow(
-                painter,
-                next_rect,
-                self.arrow_right.as_ref().map(|texture| texture.id()),
-                1.0,
-                button_fill(next_response.hovered()),
-            );
-
-            // Left-click: previous / next image. Right-click: previous /
-            // next folder (the sibling folders next to the current one).
-            if previous_response.clicked() {
-                self.navigate(&ctx, -1);
-            } else if next_response.clicked() {
-                self.navigate(&ctx, 1);
-            } else if previous_response.secondary_clicked() {
-                self.navigate_folder(&ctx, -1);
-            } else if next_response.secondary_clicked() {
-                self.navigate_folder(&ctx, 1);
-            }
-
-            previous_response.on_hover_text("Previous image (right-click: previous folder)");
-            next_response.on_hover_text("Next image (right-click: next folder)");
-        }
-
-        // Top-right: Fit, then Gallery in the corner.
-        if right_hovered {
-            let top = rect.min.y + 12.0;
-
-            let gallery_size = measure_pill(painter, Pos2::ZERO, "Gallery").size();
-            let gallery_rect = Rect::from_min_size(
-                Pos2::new(rect.right() - 12.0 - gallery_size.x, top),
-                gallery_size,
-            );
-
-            let fit_size = measure_pill(painter, Pos2::ZERO, "Fit").size();
-            let fit_rect = Rect::from_min_size(
-                Pos2::new(gallery_rect.left() - 8.0 - fit_size.x, top),
-                fit_size,
-            );
-
-            let fit_response =
-                ui.interact(fit_rect, ui.id().with("fit-button"), egui::Sense::click());
-            let gallery_response = ui.interact(
-                gallery_rect,
-                ui.id().with("gallery-button"),
-                egui::Sense::click(),
-            );
-
-            paint_pill(painter, fit_rect.min, "Fit", pill_fill(fit_response.hovered()));
-            paint_pill(
-                painter,
-                gallery_rect.min,
-                "Gallery",
-                pill_fill(gallery_response.hovered()),
-            );
-
-            if fit_response.clicked() {
-                self.fill_requested = true;
-                ctx.request_repaint();
-            } else if gallery_response.clicked() {
-                self.open_gallery(&ctx, false);
-            }
-
-            fit_response.on_hover_text("Fill the window (F or double-click)");
-            gallery_response.on_hover_text("Folder view (G)");
-
-            // Editor (only with Allow Yut in Settings, and only for videos).
-            if self.settings.yut_enabled && self.video_active {
-                let editor_size = measure_pill(painter, Pos2::ZERO, "Editor").size();
-                let editor_rect = Rect::from_min_size(
-                    Pos2::new(fit_rect.left() - 8.0 - editor_size.x, top),
-                    editor_size,
-                );
-                let editor_response = ui.interact(
-                    editor_rect,
-                    ui.id().with("editor-button"),
-                    egui::Sense::click(),
-                );
-
-                paint_pill(
-                    painter,
-                    editor_rect.min,
-                    "Editor",
-                    pill_fill(editor_response.hovered() || self.editor.open),
-                );
-
-                if editor_response.clicked() {
-                    self.toggle_editor(&ctx);
-                }
-
-                editor_response.on_hover_text("Cut a clip with Yut (E)");
-            }
+        // Previous / next: an area in the middle of each side (none while zoomed in).
+        if !modal && fully_zoomed_out && !self.fill && !self.crop_active() && !self.files.is_empty() {
+            self.show_side_arrows(ui, &ctx, rect);
         }
 
         if self.confirm_delete.is_some() {

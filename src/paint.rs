@@ -54,16 +54,6 @@ pub(crate) fn paint_background(painter: &egui::Painter, rect: Rect, settings: &S
 // Painting helpers
 // ---------------------------------------------------------------------------
 
-pub(crate) fn load_embedded_png(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<TextureHandle> {
-    let picture = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-        .ok()?
-        .into_rgba8();
-    let size = [picture.width() as usize, picture.height() as usize];
-    let color = ColorImage::from_rgba_unmultiplied(size, picture.as_raw());
-
-    Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
-}
-
 pub(crate) fn window_icon() -> Option<egui::IconData> {
     let picture = image::load_from_memory_with_format(WINDOW_ICON_ICO, image::ImageFormat::Ico)
         .ok()?
@@ -106,37 +96,3 @@ pub(crate) fn paint_pill(painter: &egui::Painter, top_left: Pos2, text: &str, fi
     rect
 }
 
-pub(crate) fn paint_arrow(
-    painter: &egui::Painter,
-    rect: Rect,
-    texture: Option<egui::TextureId>,
-    direction: f32,
-    gray: u8,
-) {
-    painter.rect_filled(rect, 5.0, egui::Color32::from_gray(gray));
-
-    if let Some(texture) = texture {
-        let icon = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.62));
-
-        painter.image(
-            texture,
-            icon,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
-        return;
-    }
-
-    // Fallback if the embedded image could not be decoded.
-    let center = rect.center();
-    let tip = Pos2::new(center.x + direction * 8.0, center.y);
-    let shaft_start = Pos2::new(center.x - direction * 8.0, center.y);
-    let head_upper = Pos2::new(center.x - direction * 3.0, center.y - 6.0);
-    let head_lower = Pos2::new(center.x - direction * 3.0, center.y + 6.0);
-
-    let stroke = egui::Stroke::new(2.5, egui::Color32::WHITE);
-
-    painter.line_segment([shaft_start, tip], stroke);
-    painter.line_segment([head_upper, tip], stroke);
-    painter.line_segment([head_lower, tip], stroke);
-}

@@ -10,8 +10,9 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
 - **Folder view (G) with Details, List and Icons layouts.** Icons shows thumbnails, videos included through ffmpeg (Ctrl + mouse wheel changes the size); the layout is remembered. Folders show the custom icons and the "has loose files" marker set in [Yile](https://github.com/YamaKoira/Yile), read from the folder's own hidden `.yuva` folder or the drive's icon index (the folder's own wins), and Yile's default folder icons.
-- **Fast folder navigation.** Use the arrow keys, or the previous/next buttons in the top-left corner (Fit and Gallery sit in the top-right corner), to move between images in the same folder. **Right-click** the previous/next buttons to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
-- **Room for the picture.** Yuva draws its own titlebar and hides it over pictures and videos, so the media reaches the top of the window. Touch the top edge and the bar fades in over the picture; it goes away as soon as the pointer leaves it. **Lock** (or **L**) keeps it showing and moves the picture down below it, without resizing the window. The folder view, the empty window and Music mode always show it. Settings > General > Use the system titlebar brings back the normal one.
+- **Fast folder navigation.** Use the arrow keys, or click the middle of the window's left / right side (an arrow appears on hover; not while zoomed in), to move between images in the same folder. **Right-click** those sides to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
+- **Room for the picture.** Yuva draws its own titlebar and hides it over pictures and videos, so the media reaches the top of the window. Move the pointer to the top of the window and the bar fades in over the picture; it goes away as soon as the pointer leaves it. **Lock** (or **L**) keeps it showing and moves the picture down below it, without resizing the window. An image counter ("36 / 8374") comes in with the bar and shows for a moment after each image change; its pin keeps it showing until Yuva closes (Settings can turn it off). The folder view, the empty window and Music mode always show the titlebar. Settings > General > Use the system titlebar brings back the normal one.
+- **Right-click menu.** Fit and Gallery sit as icons on top of the menu, with Crop (pictures) or Editor (videos) right below them.
 - **Zoom and pan.** Zoom with the mouse wheel, zooming around the cursor; drag to pan when zoomed in. Fit the image to the window again at any time.
 - **Animated images.** GIF and animated WebP files play in the viewer.
 - **Useful file operations.** Rename files, move them to the Recycle Bin, or permanently delete them after confirmation.
@@ -156,7 +157,7 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | **Down** or **End** | Last image in the folder |
 | **Mouse wheel** | Zoom around the cursor |
 | **Drag while zoomed in** | Pan the image |
-| **F**, **Fit** button or **double-click** | Fit/fill the window with the image |
+| **F**, **Fit** (top of the right-click menu) or **double-click** | Fit/fill the window with the image |
 | **Drag while fitted** | Drag the file out of Yuva (Windows only for now) |
 | **Ctrl while dragging** | Copy the file |
 | **Shift while dragging** | Move the file |
@@ -172,8 +173,8 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | **F2** | Rename the file |
 | **Alt+Enter** | Show file properties |
 | **Right-click** | Open the context menu |
-| **Right-click** previous/next buttons | Previous / next folder |
-| **G** or **Gallery** button (top-right; the **Image** button is in the same corner) | Folder view: a list of the folder's sub-folders, images and videos. Click a folder to open it, a file to view it. **Image** button (or G) goes back to the same image; after changing folder it opens that folder's first image |
+| Middle of the left / right side | Click: previous / next image. Right-click: previous / next folder. Not while zoomed in |
+| **G** or **Gallery** (top of the right-click menu; in the folder view the **Image** button is in the top-right corner) | Folder view: a list of the folder's sub-folders, images and videos. Click a folder to open it, a file to view it. **Image** button (or G) goes back to the same image; after changing folder it opens that folder's first image |
 | Folder view path bar | Click a folder name to jump back to it; click empty space in the bar to type or paste another folder (Enter goes there, Esc cancels) |
 | **Up** button / **Backspace** | In the folder view: up one folder |
 | Folder view: selecting | **Click** selects, **Ctrl+click** adds or removes, **Shift+click** selects a range, **Ctrl+A** selects all; **double-click** or **Enter** opens |
@@ -182,6 +183,8 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | Folder view: drag | Drag the selected files out of the window (Windows). Hold **Ctrl** to copy instead of move |
 | Top edge of the window | Titlebar: fades in over the picture. Drag it to move the window, double-click to maximise |
 | **L** or **Lock** in the titlebar | Keep the titlebar showing; the picture moves down below it (remembered) |
+| Pin on the image counter | Keep the counter showing until Yuva closes |
+| **Esc** with a menu open | Close the menu |
 | **S** | Open Settings |
 | **F1** | Open the controls reference |
 | **Esc** or **middle-click** | Close Yuva |
@@ -192,7 +195,7 @@ The built-in **Settings → Controls** page also lists the controls, including t
 
 Open Settings with **S**. Available options include:
 
-- Yuva's own titlebar (hides over pictures and videos) or the system titlebar.
+- Yuva's own titlebar (hides over pictures and videos) or the system titlebar, and the image counter.
 - Solid or checkerboard background, including a custom solid colour in hex format.
 - Favorites destination folder.
 - Image editor path and video editor path.

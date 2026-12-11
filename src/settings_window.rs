@@ -171,6 +171,13 @@ impl Yuva {
                         .on_hover_text(
                             "Off: Yuva's own titlebar, hidden over pictures and videos until the pointer touches the top edge (Lock or L keeps it).",
                         );
+                        ui.checkbox(
+                            &mut self.settings.counter_pill,
+                            "Image counter in the top-left corner (36 / 8374)",
+                        )
+                        .on_hover_text(
+                            "Shows with the titlebar and for a moment after each image change; its pin keeps it showing until Yuva closes. The titlebar then leaves the count out.",
+                        );
 
                         ui.add_space(8.0);
                         ui.strong("Images");
