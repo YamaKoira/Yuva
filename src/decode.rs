@@ -30,17 +30,75 @@ pub(crate) fn pixel_from_rgba(channels: &[u8]) -> egui::Color32 {
     }
 }
 
+/// Pictures bigger than this aren't opened at all (checked from the header,
+/// before anything is decoded): about 22000 x 22000, 2 GB while decoding.
+pub(crate) const MAX_PIXELS: u64 = 500_000_000;
+
+/// Open a picture for decoding: refuses absurdly large ones with a clear
+/// message, and lifts the image crate's 512 MB default limit (a 20000 x 20000
+/// picture needs 1.2-1.6 GB) up to what the cap allows.
+pub(crate) fn open_picture(
+    path: &Path,
+) -> Result<image::ImageReader<BufReader<File>>, BoxError> {
+    let (width, height) = image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_dimensions()?;
+    let pixels = width as u64 * height as u64;
+
+    if pixels > MAX_PIXELS {
+        return Err(format!(
+            "This picture is too large to show: {width} x {height} ({} megapixels; the limit is {}).",
+            pixels / 1_000_000,
+            MAX_PIXELS / 1_000_000
+        )
+        .into());
+    }
+
+    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(pixels * 4 + (256 << 20));
+    reader.limits(limits);
+
+    Ok(reader)
+}
+
+/// The size that fits the GPU texture limit (None: it already fits).
+fn texture_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    let longest = width.max(height);
+
+    if longest <= MAX_TEXTURE_DIMENSION {
+        return None;
+    }
+
+    let scale = MAX_TEXTURE_DIMENSION as f64 / longest as f64;
+
+    Some((
+        ((width as f64 * scale).round() as u32).max(1),
+        ((height as f64 * scale).round() as u32).max(1),
+    ))
+}
+
+/// Shrinks raw pixels (3 or 4 bytes each) on all cores with SIMD; several
+/// times faster than image's own resize on huge pictures (seconds, not minutes).
+fn shrink(pixels: &[u8], width: u32, height: u32, to: (u32, u32), channels: usize) -> Option<Vec<u8>> {
+    use fast_image_resize as fr;
+
+    let kind = if channels == 3 { fr::PixelType::U8x3 } else { fr::PixelType::U8x4 };
+    let source = fr::images::ImageRef::new(width, height, pixels, kind).ok()?;
+    let mut target = fr::images::Image::new(to.0, to.1, kind);
+    let options = fr::ResizeOptions::new()
+        .resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Bilinear));
+
+    fr::Resizer::new().resize(&source, &mut target, &options).ok()?;
+    Some(target.into_vec())
+}
+
 /// Converting millions of pixels is spread over all cores.
 pub(crate) fn color_image_from_rgba(mut buffer: image::RgbaImage) -> ColorImage {
     let original_width = buffer.width();
     let original_height = buffer.height();
 
-    let longest_dimension = original_width.max(original_height);
-    if longest_dimension > MAX_TEXTURE_DIMENSION {
-        let scale = MAX_TEXTURE_DIMENSION as f64 / longest_dimension as f64;
-        let width = ((original_width as f64 * scale).round() as u32).max(1);
-        let height = ((original_height as f64 * scale).round() as u32).max(1);
-
+    if let Some((width, height)) = texture_size(original_width, original_height) {
         tracing::warn!(
             original_width,
             original_height,
@@ -49,14 +107,18 @@ pub(crate) fn color_image_from_rgba(mut buffer: image::RgbaImage) -> ColorImage 
             "Downscaling image to fit GPU texture limit"
         );
 
-        // Triangle is much faster than Lanczos3 on huge images and still
-        // averages properly when downscaling.
-        buffer = image::imageops::resize(
-            &buffer,
-            width,
-            height,
-            image::imageops::FilterType::Triangle,
-        );
+        let shrunk = shrink(buffer.as_raw(), original_width, original_height, (width, height), 4)
+            .and_then(|raw| image::RgbaImage::from_raw(width, height, raw));
+
+        buffer = match shrunk {
+            Some(small) => small,
+            None => image::imageops::resize(
+                &buffer,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            ),
+        };
     }
 
     let size = [buffer.width() as usize, buffer.height() as usize];
@@ -72,6 +134,31 @@ pub(crate) fn color_image_from_rgba(mut buffer: image::RgbaImage) -> ColorImage 
 
 /// Photos arrive as RGB: convert straight to pixels without an RGBA detour.
 pub(crate) fn color_image_from_picture(picture: image::DynamicImage) -> ColorImage {
+    // A huge RGB photo: shrink it as RGB first (an RGBA copy of a 400 MP
+    // picture alone would be another 1.6 GB).
+    let picture = match picture {
+        image::DynamicImage::ImageRgb8(rgb) => match texture_size(rgb.width(), rgb.height()) {
+            Some((width, height)) => {
+                tracing::warn!(
+                    original_width = rgb.width(),
+                    original_height = rgb.height(),
+                    display_width = width,
+                    display_height = height,
+                    "Downscaling image to fit GPU texture limit"
+                );
+
+                match shrink(rgb.as_raw(), rgb.width(), rgb.height(), (width, height), 3)
+                    .and_then(|raw| image::RgbImage::from_raw(width, height, raw))
+                {
+                    Some(small) => image::DynamicImage::ImageRgb8(small),
+                    None => image::DynamicImage::ImageRgb8(rgb),
+                }
+            }
+            None => image::DynamicImage::ImageRgb8(rgb),
+        },
+        other => other,
+    };
+
     match picture {
         image::DynamicImage::ImageRgb8(rgb)
             if rgb.width().max(rgb.height()) <= MAX_TEXTURE_DIMENSION =>
@@ -119,9 +206,7 @@ pub(crate) fn animation_frames(frames: image::Frames<'_>) -> Result<Vec<Animatio
 
 pub(crate) fn still_frame(path: &Path) -> Result<Vec<AnimationFrame>, BoxError> {
     // Honour the EXIF orientation so phone photos show upright.
-    let mut decoder = image::ImageReader::open(path)?
-        .with_guessed_format()?
-        .into_decoder()?;
+    let mut decoder = open_picture(path)?.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut picture = image::DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
@@ -186,12 +271,80 @@ pub(crate) fn decode_frames(path: &Path) -> Result<DecodedImage, BoxError> {
 }
 
 pub(crate) fn load_oriented(path: &Path) -> Result<image::DynamicImage, BoxError> {
-    let mut decoder = image::ImageReader::open(path)?
-        .with_guessed_format()?
-        .into_decoder()?;
+    let mut decoder = open_picture(path)?.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut picture = image::DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
 
     Ok(picture)
+}
+
+#[cfg(test)]
+mod huge_tests {
+    use super::*;
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+
+        for &b in bytes {
+            crc ^= b as u32;
+
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+
+        !crc
+    }
+
+    #[test]
+    fn huge_rgb_picture_fits_the_texture_limit() {
+        let dir = std::env::temp_dir().join(format!("yuva-huge-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.png");
+        // 12000 x 6000 RGB = 72 MP, over the image crate's default limit as RGBA.
+        image::RgbImage::from_pixel(12000, 6000, image::Rgb([10, 120, 220])).save(&path).unwrap();
+
+        let frames = still_frame(&path).unwrap();
+        assert_eq!(frames[0].image.size, [8192, 4096]);
+        assert_eq!(frames[0].image.pixels[0], egui::Color32::from_rgb(10, 120, 220));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn absurd_picture_is_refused_with_a_clear_message() {
+        let dir = std::env::temp_dir().join(format!("yuva-absurd-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        png.extend_from_slice(&30000u32.to_be_bytes());
+        png.extend_from_slice(&30000u32.to_be_bytes());
+        png.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let crc = crc32(&png[12..]);
+        png.extend_from_slice(&crc.to_be_bytes());
+
+        for name in [b"IDAT", b"IEND"] {
+            png.extend_from_slice(&0u32.to_be_bytes());
+            png.extend_from_slice(name);
+            png.extend_from_slice(&crc32(name).to_be_bytes());
+        }
+
+        let path = dir.join("absurd.png");
+        fs::write(&path, &png).unwrap();
+
+        let error = still_frame(&path).err().unwrap().to_string();
+        assert!(error.contains("too large") && error.contains("30000 x 30000"), "{error}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `YUVA_HUGE=/path/to/huge.png cargo test time_huge -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn time_huge() {
+        let path = PathBuf::from(std::env::var("YUVA_HUGE").unwrap());
+        let started = Instant::now();
+        let frames = still_frame(&path).unwrap();
+        println!("{:?} -> {:?} in {:?}", path, frames[0].image.size, started.elapsed());
+    }
 }
