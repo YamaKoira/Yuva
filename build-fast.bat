@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Yuva - Build
+title Yuva - Fast build
 
 cd /d "%~dp0"
 
@@ -36,7 +36,7 @@ if not exist "libmpv\libmpv-2.dll" (
     exit /b 1
 )
 
-echo Building release version...
+echo Building (fast profile: thin LTO, quicker to build)...
 echo.
 
 cargo build --profile fast
@@ -47,11 +47,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
-copy /Y "libmpv\libmpv-2.dll" "target\release\libmpv-2.dll" >nul
+copy /Y "libmpv\libmpv-2.dll" "target\fast\libmpv-2.dll" >nul
 
 echo.
 echo BUILD SUCCESSFUL
-echo Output: "%~dp0target\release\yuva.exe"
+echo Output: "%~dp0target\fast\yuva.exe"
 echo libmpv-2.dll was copied next to it.
 echo.
 pause

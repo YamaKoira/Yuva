@@ -149,14 +149,17 @@ impl Yuva {
                 ),
                 _ => false,
             };
-            // While cropping, the top of the picture belongs to the crop box: only the very top edge brings the bar in.
-            let trigger = if self.crop_active() { 6.0 } else { TRIGGER_HEIGHT };
+            // While cropping, the top of the picture belongs to the crop box: the bar doesn't come in
+            // at all (not even when a drag goes past the window's top edge). L still locks it in place.
+            let cropping = self.crop_active();
 
             self.titlebar.revealed = match pointer {
+                _ if cropping => false,
                 Some(_) if pressed_elsewhere => false,
                 // On the pill: keep things as they are (so its pin can be clicked).
                 Some(p) if on_pill(p) => self.titlebar.revealed,
-                Some(p) if p.y < full.min.y + trigger && full.x_range().contains(p.x) => true,
+                // Inside the window only: during a drag the pointer can be reported above it.
+                Some(p) if p.y >= full.min.y && p.y < full.min.y + TRIGGER_HEIGHT && full.x_range().contains(p.x) => true,
                 Some(p) if self.titlebar.revealed => bar.contains(p) || near_pill(p) || heading_to_pill(p),
                 _ => false,
             };

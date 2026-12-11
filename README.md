@@ -1,10 +1,21 @@
 # Yuva
 
-**A file-first image viewer for Windows and Linux.**
+**An image viewer that is nothing but the image.**
 
-Yuva is a lightweight desktop image viewer built around a simple idea: when you open a picture, you should still be able to work with the *file itself*. View images and videos, move through a folder, then drag the file straight out of Yuva into Explorer or another application instead of having the image trapped inside the viewer.
+![Yuva showing a picture: no toolbar, no status bar, no titlebar, only the picture](docs/screenshot.png)
 
-Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui) for its interface.
+Open a picture and that is all you see. No toolbar, no status bar, no thumbnail strip, not even a titlebar. The window is the picture, edge to edge.
+
+Everything else is there the moment you reach for it, and gone when you don't:
+
+- **The titlebar** fades in when the pointer comes to the top of the window, with an image counter ("36 / 8374") under it, and leaves with the pointer. Lock it if you want it to stay.
+- **Previous / next** appear in the middle of the left and right sides when you hover there.
+- **The seek bar** of a video rises from the bottom when the pointer gets near it.
+- **Everything else** is a right-click away, or a key: Fit and Gallery sit on top of the menu.
+
+Yuva is also file-first: the picture on screen is still a *file*. Drag it straight out into Explorer or another application, rename it, crop it, rotate it, send it to your favorites or the trash, and move through its folder (or the next folder) without opening anything else. Videos and music play in the same window.
+
+For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui) for its interface.
 
 ## Features
 
@@ -18,11 +29,11 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 - **Useful file operations.** Rename files, move them to the Recycle Bin, or permanently delete them after confirmation.
 - **Favorites.** Copy the current file into a configurable favorites folder without silently overwriting an existing file.
 - **Rotate and save.** Rotate JPEGs by updating their EXIF orientation and rotate PNG pixels directly. Rotation-to-disk is currently supported for JPEG and PNG.
-- **Crop.** Press **C** (or right-click > File operation > Crop) to draw a box on an image and save it as `name-crop.ext` next to the original (`name-crop (1).ext` and so on if that exists). Pixel-exact; JPEG is saved at quality 95. GIFs and animated PNGs are cropped through ffmpeg with every frame's timing kept (animated WebP: convert it to GIF first).
+- **Crop.** Press **C** (or right-click > Crop, under the icons) to draw a box on an image and save it as `name-crop.ext` next to the original (`name-crop (1).ext` and so on if that exists). Pixel-exact; JPEG is saved at quality 95. GIFs and animated PNGs are cropped through ffmpeg with every frame's timing kept (animated WebP: convert it to GIF first).
 - **High-quality smoothing.** When a big image is zoomed out, Yuva resamples it to exactly the size on screen with a Lanczos filter a moment after you stop zooming, so fine lines stay clean instead of turning jaggy.
 - **Image details.** Inspect file properties, dimensions, format, and available metadata.
 - **Adjustable background.** Choose a solid background colour or a checkerboard for transparency.
-- **Open in an editor.** Configure an image editor and launch the current file in it.
+- **Open in external editor.** Configure an image editor and a video editor and launch the current file in them (right-click > File operation).
 - **Persistent settings.** Yuva remembers its settings between runs.
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off.
 - **Music mode.** Started with sound files (from Yile, or "Open with" Yuva in Explorer), Yuva becomes a music player: cover art, title / artist / album, seek bar, shuffle, repeat and volume, with a queue you can reorder. Sound files can also be listed in the folder view and play like videos (Settings > Video > Include audio files).
@@ -86,6 +97,8 @@ You can also build from a terminal in the project directory (then copy `libmpv\l
 ```powershell
 cargo build --release
 ```
+
+`build.bat` does that and puts `libmpv-2.dll` next to the program in `target\release`. `build-fast.bat` builds the `fast` profile instead (thin LTO: much quicker to build, nearly as fast to run) into `target\fast`; handy while trying things out.
 
 To run Yuva directly from the command line:
 
