@@ -40,6 +40,7 @@ mod hq_scale;
 mod favorites;
 mod fonts;
 mod gallery;
+mod gallery_icons;
 mod files;
 mod formatting;
 mod loader;
@@ -300,6 +301,8 @@ struct Yuva {
     settings_tab: SettingsTab,
     /// The folder view; `Some` while it is on screen.
     gallery: Option<Gallery>,
+    /// Icons, folder pictures and thumbnails for the folder view (made when it first opens).
+    gallery_icons: Option<gallery_icons::GalleryIcons>,
     /// (next re-read, stop) while files dragged out of the folder view may
     /// still be moving away.
     gallery_watch: Option<(Instant, Instant)>,
@@ -406,6 +409,7 @@ impl Yuva {
             settings_open: false,
             settings_tab: SettingsTab::General,
             gallery: None,
+            gallery_icons: None,
             gallery_watch: None,
             properties: None,
             rename: None,

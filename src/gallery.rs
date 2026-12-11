@@ -7,6 +7,8 @@ use super::*;
 use std::collections::HashSet;
 
 const ROW_HEIGHT: f32 = 26.0;
+/// Width of one item in the List layout.
+const LIST_CELL: f32 = 240.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryKind {
@@ -56,6 +58,8 @@ pub(crate) struct Gallery {
     pub(crate) path_edit: Option<String>,
     /// Select all the text in the path bar once it has focus.
     pub(crate) path_select: bool,
+    /// Items per row in the List / Icons layouts (from the last frame), for the arrow keys.
+    pub(crate) cols: usize,
 }
 
 impl Gallery {
@@ -78,6 +82,7 @@ impl Gallery {
             scroll_y: 0.0,
             path_edit: None,
             path_select: false,
+            cols: 1,
         };
 
         if let Some(index) = selected {
@@ -522,6 +527,41 @@ fn columns(right: f32, total_width: f32) -> Columns {
         kind,
         name_right: edge - 4.0,
     }
+}
+
+/// `text` on one line, cut with "…" to fit `width`.
+fn elided(painter: &egui::Painter, text: &str, width: f32, font: FontId, color: egui::Color32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
+    job.wrap = egui::text::TextWrapping {
+        max_width: width.max(10.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('\u{2026}'),
+    };
+    painter.layout_job(job)
+}
+
+/// An arrow pointing up on the ".." folder.
+fn paint_up_arrow(painter: &egui::Painter, at: Rect) {
+    let c = Pos2::new(at.center().x, at.center().y + at.height() * 0.08);
+    let s = at.width() * 0.2;
+    let stroke = egui::Stroke::new((at.width() * 0.08).clamp(1.5, 6.0), egui::Color32::from_gray(235));
+    painter.line_segment([Pos2::new(c.x, c.y + s), Pos2::new(c.x, c.y - s)], stroke);
+    painter.line_segment([Pos2::new(c.x - s * 0.8, c.y - s * 0.2), Pos2::new(c.x, c.y - s)], stroke);
+    painter.line_segment([Pos2::new(c.x + s * 0.8, c.y - s * 0.2), Pos2::new(c.x, c.y - s)], stroke);
+}
+
+/// A small play triangle in the corner of a video thumbnail.
+fn paint_play_mark(painter: &egui::Painter, shown: Rect) {
+    let r = (shown.width().min(shown.height()) * 0.16).clamp(7.0, 16.0);
+    let c = Pos2::new(shown.right() - r - 4.0, shown.bottom() - r - 4.0);
+    painter.circle_filled(c, r, egui::Color32::from_black_alpha(150));
+    let t = r * 0.5;
+    painter.add(egui::Shape::convex_polygon(
+        vec![Pos2::new(c.x - t * 0.6, c.y - t), Pos2::new(c.x + t, c.y), Pos2::new(c.x - t * 0.6, c.y + t)],
+        egui::Color32::WHITE,
+        egui::Stroke::NONE,
+    ));
 }
 
 const PATH_BAR_HEIGHT: f32 = 28.0;
@@ -1054,6 +1094,9 @@ impl Yuva {
             }
             GalleryAction::Image => self.gallery_back_to_image(ctx),
             GalleryAction::Relist => {
+                if let Some(icons) = self.gallery_icons.as_mut() {
+                    icons.refresh();
+                }
                 self.relist_gallery();
                 ctx.request_repaint();
             }
@@ -1107,6 +1150,19 @@ impl Yuva {
         use egui::{Key, Modifiers};
 
         // Combinations with modifiers first: the plain keys would match them too.
+        let grid = self.settings.gallery_view != GalleryView::Details;
+        let (shift_left, shift_right, left, right) = if grid {
+            ctx.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::SHIFT, Key::ArrowLeft),
+                    i.consume_key(Modifiers::SHIFT, Key::ArrowRight),
+                    i.consume_key(Modifiers::NONE, Key::ArrowLeft),
+                    i.consume_key(Modifiers::NONE, Key::ArrowRight),
+                )
+            })
+        } else {
+            (false, false, false, false)
+        };
         let (shift_up, shift_down, select_all, alt_enter, shift_delete) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
@@ -1168,15 +1224,21 @@ impl Yuva {
 
             if count > 0 {
                 let current = gallery.selected.unwrap_or(0) as isize;
+                // In the List / Icons layouts Up and Down go a whole row.
+                let step = if grid { gallery.cols.max(1) as isize } else { 1 };
 
                 let target = if up || shift_up {
-                    Some(current - 1)
+                    Some(current - step)
                 } else if down || shift_down {
+                    Some(current + step)
+                } else if left || shift_left {
+                    Some(current - 1)
+                } else if right || shift_right {
                     Some(current + 1)
                 } else if page_up {
-                    Some(current - 10)
+                    Some(current - 10 * step)
                 } else if page_down {
-                    Some(current + 10)
+                    Some(current + 10 * step)
                 } else if home {
                     Some(0)
                 } else if end {
@@ -1188,7 +1250,7 @@ impl Yuva {
                 if let Some(target) = target {
                     let target = target.clamp(0, count as isize - 1) as usize;
 
-                    if shift_up || shift_down {
+                    if shift_up || shift_down || shift_left || shift_right {
                         gallery.select_range(target, false);
                     } else {
                         gallery.select_only(target);
@@ -1380,6 +1442,20 @@ impl Yuva {
                 action = Some(GalleryAction::Relist);
             }
 
+            ui.add_space(6.0);
+            for (view, label, tip) in [
+                (GalleryView::Details, "Details", "One row each, with type, size and date"),
+                (GalleryView::List, "List", "Small icons side by side"),
+                (GalleryView::Icons, "Icons", "Big icons and thumbnails (Ctrl + mouse wheel: size)"),
+            ] {
+                if ui.selectable_label(self.settings.gallery_view == view, label).on_hover_text(tip).clicked()
+                    && self.settings.gallery_view != view
+                {
+                    self.settings.gallery_view = view;
+                    gallery.scroll_request = Some(ScrollRequest::Center);
+                }
+            }
+
             if let Some(text) = &notice {
                 ui.colored_label(egui::Color32::from_rgb(240, 200, 120), text);
             }
@@ -1417,12 +1493,40 @@ impl Yuva {
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing.y = 0.0;
 
-        // Column headings.
-        let width = ui.available_width();
-        let (header, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), egui::Sense::hover());
-        let cols = columns(header.right(), width);
+        let view = self.settings.gallery_view;
+        let marker = self.settings.loose_marker;
 
-        {
+        // Ctrl + mouse wheel resizes the icons in the Icons layout.
+        let zoom = ctx.input(|i| i.zoom_delta());
+        if view == GalleryView::Icons && zoom != 1.0 {
+            self.settings.gallery_icon_size = (self.settings.gallery_icon_size * zoom).clamp(48.0, 256.0);
+        }
+        let icon_size = self.settings.gallery_icon_size.clamp(48.0, 256.0).round();
+
+        let mut icons = self
+            .gallery_icons
+            .take()
+            .unwrap_or_else(|| gallery_icons::GalleryIcons::new(&ctx));
+        icons.poll(&ctx);
+
+        let width = ui.available_width();
+        let (cell_w, row_h, per_row) = match view {
+            GalleryView::Details => (width, ROW_HEIGHT, 1),
+            GalleryView::List => {
+                let n = ((width / LIST_CELL).floor() as usize).max(1);
+                (width / n as f32, ROW_HEIGHT, n)
+            }
+            GalleryView::Icons => {
+                let n = ((width / (icon_size + 40.0)).floor() as usize).max(1);
+                (width / n as f32, icon_size + 46.0, n)
+            }
+        };
+        gallery.cols = per_row;
+
+        // Column headings (Details only).
+        let cols = columns(rect.right(), width);
+        if view == GalleryView::Details {
+            let (header, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), egui::Sense::hover());
             let painter = ui.painter().clone();
             let heading = egui::Color32::from_gray(150);
             let font = FontId::proportional(13.0);
@@ -1447,6 +1551,8 @@ impl Yuva {
                     );
                 }
             }
+        } else {
+            ui.add_space(4.0);
         }
 
         if gallery.entries.is_empty() {
@@ -1463,11 +1569,11 @@ impl Yuva {
 
         if let (Some(request), Some(selected)) = (gallery.scroll_request.take(), gallery.selected) {
             let view_height = ui.available_height();
-            let top = selected as f32 * ROW_HEIGHT;
-            let bottom = top + ROW_HEIGHT;
+            let top = (selected / per_row) as f32 * row_h;
+            let bottom = top + row_h;
 
             let target = match request {
-                ScrollRequest::Center => (top - view_height / 2.0 + ROW_HEIGHT / 2.0).max(0.0),
+                ScrollRequest::Center => (top - view_height / 2.0 + row_h / 2.0).max(0.0),
                 ScrollRequest::Visible => {
                     if top < gallery.scroll_y {
                         top
@@ -1485,119 +1591,162 @@ impl Yuva {
         let menu = menu_info(&gallery);
         let modifiers = ctx.input(|i| i.modifiers);
         let mut row_event: Option<(usize, RowEvent)> = None;
+        let rows = gallery.entries.len().div_ceil(per_row);
 
-        let output = area.show_rows(ui, ROW_HEIGHT, gallery.entries.len(), |ui, range| {
-            for index in range {
-                let Some(entry) = gallery.entries.get(index) else {
-                    continue;
-                };
+        let output = area.show_rows(ui, row_h, rows, |ui, range| {
+            for row_index in range {
+                let (band, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), egui::Sense::hover());
 
-                let (row, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), ROW_HEIGHT),
-                    egui::Sense::hover(),
-                );
-
-                // A fixed id per row, so the right-click menu stays open.
-                let response = ui.interact(
-                    row,
-                    ui.id().with(("gallery-row", index)),
-                    egui::Sense::click_and_drag(),
-                );
-
-                let fill = if gallery.selection.contains(&entry.path) {
-                    egui::Color32::from_rgb(46, 72, 120)
-                } else if gallery.selected == Some(index) {
-                    egui::Color32::from_rgb(38, 50, 74)
-                } else if response.hovered() {
-                    egui::Color32::from_gray(46)
-                } else if index % 2 == 1 {
-                    egui::Color32::from_gray(28)
-                } else {
-                    egui::Color32::from_gray(24)
-                };
-
-                let painter = ui.painter().clone();
-                painter.rect_filled(row, 0.0, fill);
-
-                let icon_color = match entry.kind {
-                    EntryKind::Parent => egui::Color32::from_gray(150),
-                    EntryKind::Folder => egui::Color32::from_rgb(224, 184, 80),
-                    EntryKind::Image => egui::Color32::from_rgb(110, 160, 230),
-                    EntryKind::Video => egui::Color32::from_rgb(190, 120, 220),
-                };
-
-                let icon = Rect::from_center_size(
-                    Pos2::new(row.left() + 22.0, row.center().y),
-                    Vec2::new(16.0, 12.0),
-                );
-                painter.rect_filled(icon, 2.0, icon_color);
-
-                let name_area = Rect::from_min_max(
-                    Pos2::new(row.left() + 36.0, row.top()),
-                    Pos2::new(cols.name_right.max(row.left() + 40.0), row.bottom()),
-                );
-
-                painter.with_clip_rect(name_area).text(
-                    Pos2::new(row.left() + 36.0, row.center().y),
-                    Align2::LEFT_CENTER,
-                    entry.name.as_str(),
-                    FontId::proportional(15.0),
-                    egui::Color32::from_gray(225),
-                );
-
-                let dim = egui::Color32::from_gray(160);
-                let small = FontId::proportional(14.0);
-
-                if let Some(x) = cols.kind {
-                    painter.text(
-                        Pos2::new(x, row.center().y),
-                        Align2::RIGHT_CENTER,
-                        entry.type_label.as_str(),
-                        small.clone(),
-                        dim,
+                for col in 0..per_row {
+                    let index = row_index * per_row + col;
+                    let Some(entry) = gallery.entries.get(index) else {
+                        break;
+                    };
+                    let cell = Rect::from_min_size(
+                        Pos2::new(band.left() + col as f32 * cell_w, band.top()),
+                        Vec2::new(cell_w, row_h),
                     );
-                }
 
-                if let (Some(x), Some(bytes)) = (cols.size, entry.size) {
-                    painter.text(
-                        Pos2::new(x, row.center().y),
-                        Align2::RIGHT_CENTER,
-                        short_size(bytes),
-                        small.clone(),
-                        dim,
+                    // A fixed id per item, so the right-click menu stays open.
+                    let response = ui.interact(
+                        cell,
+                        ui.id().with(("gallery-row", index)),
+                        egui::Sense::click_and_drag(),
                     );
-                }
 
-                if let (Some(x), Some(time)) = (cols.date, entry.modified) {
-                    painter.text(
-                        Pos2::new(x, row.center().y),
-                        Align2::RIGHT_CENTER,
-                        short_time(time),
-                        small.clone(),
-                        dim,
-                    );
-                }
+                    let selected = gallery.selection.contains(&entry.path);
+                    let fill = if selected {
+                        Some(egui::Color32::from_rgb(46, 72, 120))
+                    } else if gallery.selected == Some(index) {
+                        Some(egui::Color32::from_rgb(38, 50, 74))
+                    } else if response.hovered() {
+                        Some(egui::Color32::from_gray(46))
+                    } else if view == GalleryView::Details && index % 2 == 1 {
+                        Some(egui::Color32::from_gray(28))
+                    } else {
+                        None
+                    };
 
-                if response.clicked() && self.register_click(index) {
-                    row_event = Some((index, RowEvent::Open));
-                } else if response.clicked() {
-                    row_event = Some((
-                        index,
-                        RowEvent::Click {
-                            command: modifiers.command,
-                            shift: modifiers.shift,
-                        },
-                    ));
-                } else if response.secondary_clicked() {
-                    row_event = Some((index, RowEvent::Secondary));
-                } else if response.drag_started_by(egui::PointerButton::Primary) {
-                    row_event = Some((index, RowEvent::DragStart));
-                }
+                    let painter = ui.painter().clone();
+                    if let Some(fill) = fill {
+                        if view == GalleryView::Details {
+                            painter.rect_filled(cell, 0.0, fill);
+                        } else {
+                            painter.rect_filled(cell.shrink(2.0), 6.0, fill);
+                        }
+                    }
 
-                response.context_menu(|ui| gallery_menu(ui, &menu, &mut action));
+                    let ext = entry
+                        .path
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    let text_color = egui::Color32::from_gray(225);
+
+                    // The icon: folder (custom picture, loose marker), thumbnail, or file-type drawing.
+                    let paint_small = |icons: &mut gallery_icons::GalleryIcons, at: Rect| match entry.kind {
+                        EntryKind::Parent => {
+                            gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Folder, "", true, false);
+                            paint_up_arrow(&painter, at);
+                        }
+                        EntryKind::Folder => icons.paint_folder(&painter, at, &entry.path, entry.modified, marker, false),
+                        EntryKind::Image => gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Image, &ext, false, false),
+                        EntryKind::Video => gallery_icons::paint_icon(&painter, at, gallery_icons::IconKind::Video, &ext, false, false),
+                    };
+
+                    match view {
+                        GalleryView::Details => {
+                            let icon = Rect::from_center_size(Pos2::new(cell.left() + 22.0, cell.center().y), Vec2::splat(18.0));
+                            paint_small(&mut icons, icon);
+
+                            let name_area = Rect::from_min_max(
+                                Pos2::new(cell.left() + 36.0, cell.top()),
+                                Pos2::new(cols.name_right.max(cell.left() + 40.0), cell.bottom()),
+                            );
+                            painter.with_clip_rect(name_area).text(
+                                Pos2::new(cell.left() + 36.0, cell.center().y),
+                                Align2::LEFT_CENTER,
+                                entry.name.as_str(),
+                                FontId::proportional(15.0),
+                                text_color,
+                            );
+
+                            let dim = egui::Color32::from_gray(160);
+                            let small = FontId::proportional(14.0);
+
+                            if let Some(x) = cols.kind {
+                                painter.text(Pos2::new(x, cell.center().y), Align2::RIGHT_CENTER, entry.type_label.as_str(), small.clone(), dim);
+                            }
+                            if let (Some(x), Some(bytes)) = (cols.size, entry.size) {
+                                painter.text(Pos2::new(x, cell.center().y), Align2::RIGHT_CENTER, short_size(bytes), small.clone(), dim);
+                            }
+                            if let (Some(x), Some(time)) = (cols.date, entry.modified) {
+                                painter.text(Pos2::new(x, cell.center().y), Align2::RIGHT_CENTER, short_time(time), small.clone(), dim);
+                            }
+                        }
+                        GalleryView::List => {
+                            let icon = Rect::from_center_size(Pos2::new(cell.left() + 18.0, cell.center().y), Vec2::splat(18.0));
+                            paint_small(&mut icons, icon);
+                            let galley = elided(&painter, &entry.name, cell.width() - 40.0, FontId::proportional(15.0), text_color);
+                            painter.galley(Pos2::new(cell.left() + 32.0, cell.center().y - galley.size().y / 2.0), galley, text_color);
+                            if response.hovered() {
+                                response.clone().on_hover_text(entry.name.as_str());
+                            }
+                        }
+                        GalleryView::Icons => {
+                            let icon = Rect::from_center_size(
+                                Pos2::new(cell.center().x, cell.top() + 8.0 + icon_size / 2.0),
+                                Vec2::splat(icon_size),
+                            );
+                            let is_file = matches!(entry.kind, EntryKind::Image | EntryKind::Video);
+                            let thumb = if is_file {
+                                icons.thumb(&entry.path, entry.size, entry.modified, entry.kind == EntryKind::Video).cloned()
+                            } else {
+                                None
+                            };
+                            match thumb {
+                                Some(tex) => {
+                                    let shown = gallery_icons::paint_fitted(&painter, icon, &tex, false);
+                                    if entry.kind == EntryKind::Video {
+                                        paint_play_mark(&painter, shown);
+                                    }
+                                }
+                                None => paint_small(&mut icons, icon),
+                            }
+                            let galley = elided(&painter, &entry.name, cell.width() - 12.0, FontId::proportional(13.0), text_color);
+                            painter.galley(
+                                Pos2::new(cell.center().x - galley.size().x / 2.0, icon.bottom() + 6.0),
+                                galley,
+                                text_color,
+                            );
+                            if response.hovered() {
+                                response.clone().on_hover_text(entry.name.as_str());
+                            }
+                        }
+                    }
+
+                    if response.clicked() && self.register_click(index) {
+                        row_event = Some((index, RowEvent::Open));
+                    } else if response.clicked() {
+                        row_event = Some((
+                            index,
+                            RowEvent::Click {
+                                command: modifiers.command,
+                                shift: modifiers.shift,
+                            },
+                        ));
+                    } else if response.secondary_clicked() {
+                        row_event = Some((index, RowEvent::Secondary));
+                    } else if response.drag_started_by(egui::PointerButton::Primary) {
+                        row_event = Some((index, RowEvent::DragStart));
+                    }
+
+                    response.context_menu(|ui| gallery_menu(ui, &menu, &mut action));
+                }
             }
         });
 
+        self.gallery_icons = Some(icons);
         gallery.scroll_y = output.state.offset.y;
 
         // Selecting: click, Ctrl+click, Shift+click. Right-clicking or dragging

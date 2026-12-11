@@ -22,6 +22,18 @@ pub(crate) enum SortBy {
     FileType,
 }
 
+/// How the folder view lays out its items (like Yile's views).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) enum GalleryView {
+    /// One row per item, with Type / Size / Modified columns.
+    #[default]
+    Details,
+    /// Small icon and name, several items side by side.
+    List,
+    /// Big icons and thumbnails in a grid.
+    Icons,
+}
+
 /// Right-click while dragging a file out toggles copy / move (Windows).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum DragToggle {
@@ -90,6 +102,12 @@ pub(crate) struct Settings {
     /// Programs used by right-click > Open in editor.
     pub(crate) image_editor: String,
     pub(crate) video_editor: String,
+    /// Folder view layout, remembered.
+    pub(crate) gallery_view: GalleryView,
+    /// Icon size in the folder view's Icons layout (Ctrl + mouse wheel changes it).
+    pub(crate) gallery_icon_size: f32,
+    /// Folders with files directly inside get a sheet of paper on their icon (as in Yile).
+    pub(crate) loose_marker: bool,
 }
 
 impl Default for Settings {
@@ -120,6 +138,9 @@ impl Default for Settings {
             cache_megabytes: DEFAULT_CACHE_MEGABYTES,
             image_editor: String::new(),
             video_editor: String::new(),
+            gallery_view: GalleryView::Details,
+            gallery_icon_size: 96.0,
+            loose_marker: true,
         }
     }
 }

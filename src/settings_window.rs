@@ -193,6 +193,13 @@ impl Yuva {
                             &mut self.settings.use_yile_thumbnails,
                             "Show Yile's cached thumbnail while an image loads",
                         );
+                        ui.checkbox(
+                            &mut self.settings.loose_marker,
+                            "Folder view: mark folders that have loose files",
+                        )
+                        .on_hover_text(
+                            "Folders with files directly inside (not only subfolders) get a sheet of paper on their icon, as in Yile. Custom folder icons set in Yile are always shown.",
+                        );
                         ui.add_space(8.0);
                         ui.add(
                             egui::Slider::new(&mut self.settings.preload_distance, 0..=6)
