@@ -34,7 +34,7 @@ impl Yuva {
 
             self.position = position;
             // With the counter pill on, Yuva's own titlebar leaves the count to the pill.
-            self.bar_title = if self.settings.counter_pill {
+            self.bar_title = if self.counter_pill_active() {
                 window_title(self.title_path.as_deref(), None)
             } else {
                 window_title(self.title_path.as_deref(), position)

@@ -49,6 +49,8 @@ pub(crate) struct TitleBar {
     fade: f32,
     /// The image counter pill this frame: the pointer on it neither brings the bar in nor sends it away.
     pub(crate) pill_rect: Option<Rect>,
+    /// Where the pointer last was on the bar: leaving it towards the pill keeps the bar (like a submenu).
+    aim_from: Option<Pos2>,
 }
 
 impl TitleBar {
@@ -128,14 +130,41 @@ impl Yuva {
             });
 
             let on_pill = |p: Pos2| self.titlebar.pill_rect.is_some_and(|pill| pill.contains(p));
+            // On the way from the bar down to the pill's pin, the bar stays: the area from
+            // the bar's left end to a little past the pill, down to just under it.
+            let near_pill = |p: Pos2| {
+                self.titlebar.pill_rect.is_some_and(|pill| {
+                    Rect::from_min_max(bar.min, Pos2::new(pill.right() + 60.0, pill.bottom() + 10.0)).contains(p)
+                })
+            };
+            // Heading from the bar towards the pill: inside the triangle between the last
+            // point on the bar and the pill's far corners, the bar stays. Anywhere else, it goes.
+            let aim_from = self.titlebar.aim_from;
+            let heading_to_pill = |p: Pos2| match (aim_from, self.titlebar.pill_rect) {
+                (Some(a), Some(pill)) => in_triangle(
+                    p,
+                    a,
+                    Pos2::new(pill.right() + 60.0, pill.top() - 4.0),
+                    Pos2::new(pill.left(), pill.bottom() + 10.0),
+                ),
+                _ => false,
+            };
+            // While cropping, the top of the picture belongs to the crop box: only the very top edge brings the bar in.
+            let trigger = if self.crop_active() { 6.0 } else { TRIGGER_HEIGHT };
 
             self.titlebar.revealed = match pointer {
                 Some(_) if pressed_elsewhere => false,
                 // On the pill: keep things as they are (so its pin can be clicked).
                 Some(p) if on_pill(p) => self.titlebar.revealed,
-                Some(p) if p.y < full.min.y + TRIGGER_HEIGHT && full.x_range().contains(p.x) => true,
-                Some(p) if self.titlebar.revealed => bar.contains(p),
+                Some(p) if p.y < full.min.y + trigger && full.x_range().contains(p.x) => true,
+                Some(p) if self.titlebar.revealed => bar.contains(p) || near_pill(p) || heading_to_pill(p),
                 _ => false,
+            };
+
+            self.titlebar.aim_from = match pointer {
+                Some(p) if self.titlebar.revealed && bar.contains(p) => Some(p),
+                _ if self.titlebar.revealed => self.titlebar.aim_from,
+                _ => None,
             };
 
             self.titlebar.revealed
@@ -156,8 +185,9 @@ impl Yuva {
             self.paint_titlebar(ui, ctx, bar, opacity, shown, layout.auto_hide || self.titlebar_auto_mode(), maximized);
         }
 
-        // Without the system frame the edges need their own resize grips.
-        if !maximized {
+        // Without the system frame the edges need their own resize grips
+        // (not while cropping: the crop box's edges come first then).
+        if !maximized && !self.crop_active() {
             resize_grips(ui, ctx, full);
         }
     }
@@ -310,6 +340,15 @@ impl Yuva {
             response.on_hover_text("Keep the titlebar; the picture moves down below it (L)");
         }
     }
+}
+
+/// Is `p` inside the triangle a, b, c?
+fn in_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+    let side = |p1: Pos2, p2: Pos2| (p.x - p2.x) * (p1.y - p2.y) - (p1.x - p2.x) * (p.y - p2.y);
+    let (d1, d2, d3) = (side(a, b), side(b, c), side(c, a));
+    let negative = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let positive = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(negative && positive)
 }
 
 fn window_fullscreen(ctx: &egui::Context) -> bool {

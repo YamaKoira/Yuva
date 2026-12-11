@@ -31,7 +31,8 @@ impl Yuva {
         top_left: Pos2,
         modal: bool,
     ) -> Option<Rect> {
-        if !self.settings.counter_pill {
+        // Off, or the titlebar is locked (it shows the count itself then).
+        if !self.counter_pill_active() {
             return None;
         }
 
@@ -59,7 +60,7 @@ impl Yuva {
         // With Yuva's titlebar showing (over the picture, or locked in place).
         let bar_showing = !self.settings.system_titlebar
             && !ctx.input(|i| i.viewport().fullscreen == Some(true))
-            && (self.settings.titlebar_locked || self.titlebar.revealed);
+            && self.titlebar.revealed;
 
         let text = format!("{index} / {total}");
         let font = FontId::proportional(16.0);
@@ -120,6 +121,11 @@ impl Yuva {
         }
 
         Some(rect)
+    }
+
+    /// The pill is in use: on in Settings, and Yuva's titlebar isn't locked in place.
+    pub(crate) fn counter_pill_active(&self) -> bool {
+        self.settings.counter_pill && (self.settings.system_titlebar || !self.settings.titlebar_locked)
     }
 
     /// The previous / next areas in the middle of each side.

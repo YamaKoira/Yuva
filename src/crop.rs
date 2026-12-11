@@ -345,6 +345,13 @@ impl CropBox {
         painter.rect_stroke(boxed, 0.0, egui::Stroke::new(3.0, egui::Color32::from_black_alpha(160)), egui::StrokeKind::Middle);
         painter.rect_stroke(boxed, 0.0, egui::Stroke::new(1.0, egui::Color32::WHITE), egui::StrokeKind::Middle);
 
+        // Tabs sticking into the box: easy to grab even at the window's edge.
+        let tabs = handle_tabs(boxed);
+        for (tab, _, _) in &tabs {
+            painter.rect_filled(*tab, 2.0, egui::Color32::WHITE);
+            painter.rect_stroke(*tab, 2.0, egui::Stroke::new(1.0, egui::Color32::from_black_alpha(200)), egui::StrokeKind::Outside);
+        }
+
         let c = boxed.center();
         for point in [
             boxed.left_top(),
@@ -356,6 +363,9 @@ impl CropBox {
             Pos2::new(boxed.min.x, c.y),
             Pos2::new(boxed.max.x, c.y),
         ] {
+            if !tabs.is_empty() {
+                break;
+            }
             let handle = Rect::from_center_size(point, Vec2::splat(HANDLE_SIZE));
             painter.rect_filled(handle, 1.0, egui::Color32::WHITE);
             painter.rect_stroke(handle, 1.0, egui::Stroke::new(1.0, egui::Color32::BLACK), egui::StrokeKind::Outside);
@@ -383,6 +393,11 @@ fn clamp_to(v: Vec2, source: [u32; 2]) -> Vec2 {
 
 /// What the pointer at `p` would grab on the box (None: outside it, so a new box).
 fn grab_at(p: Pos2, boxed: Rect) -> Option<Grab> {
+    // The tabs first: they reach further into the box than the edges do.
+    if let Some((_, _, grab)) = handle_tabs(boxed).into_iter().find(|(_, zone, _)| zone.contains(p)) {
+        return Some(grab);
+    }
+
     let t = GRAB_TOLERANCE;
     let within_y = p.y >= boxed.min.y - t && p.y <= boxed.max.y + t;
     let within_x = p.x >= boxed.min.x - t && p.x <= boxed.max.x + t;
@@ -400,6 +415,46 @@ fn grab_at(p: Pos2, boxed: Rect) -> Option<Grab> {
     } else {
         None
     }
+}
+
+/// The handle tabs inside the box's corners and edge middles: (drawn, grab zone, what it grabs).
+/// None on a small box (the plain square handles are drawn then).
+fn handle_tabs(boxed: Rect) -> Vec<(Rect, Rect, Grab)> {
+    const LONG: f32 = 34.0;
+    const THICK: f32 = 8.0;
+    const REACH: f32 = 24.0;
+
+    if boxed.width() < 90.0 || boxed.height() < 90.0 {
+        return Vec::new();
+    }
+
+    let (l, r, t, b) = (boxed.left(), boxed.right(), boxed.top(), boxed.bottom());
+    let c = boxed.center();
+    let resize = |left, right, top, bottom| Grab::Resize { left, right, top, bottom };
+    let mut tabs = Vec::new();
+
+    // Edge middles: a bar lying along the edge, just inside it.
+    tabs.push((Rect::from_center_size(Pos2::new(c.x, t + 1.0 + THICK / 2.0), Vec2::new(LONG, THICK)),
+               Rect::from_min_max(Pos2::new(c.x - LONG, t), Pos2::new(c.x + LONG, t + REACH)), resize(false, false, true, false)));
+    tabs.push((Rect::from_center_size(Pos2::new(c.x, b - 1.0 - THICK / 2.0), Vec2::new(LONG, THICK)),
+               Rect::from_min_max(Pos2::new(c.x - LONG, b - REACH), Pos2::new(c.x + LONG, b)), resize(false, false, false, true)));
+    tabs.push((Rect::from_center_size(Pos2::new(l + 1.0 + THICK / 2.0, c.y), Vec2::new(THICK, LONG)),
+               Rect::from_min_max(Pos2::new(l, c.y - LONG), Pos2::new(l + REACH, c.y + LONG)), resize(true, false, false, false)));
+    tabs.push((Rect::from_center_size(Pos2::new(r - 1.0 - THICK / 2.0, c.y), Vec2::new(THICK, LONG)),
+               Rect::from_min_max(Pos2::new(r - REACH, c.y - LONG), Pos2::new(r, c.y + LONG)), resize(false, true, false, false)));
+
+    // Corners: an L of two short bars along both edges.
+    for (x, y, dx, dy, left, top) in [(l, t, 1.0, 1.0, true, true), (r, t, -1.0, 1.0, false, true), (l, b, 1.0, -1.0, true, false), (r, b, -1.0, -1.0, false, false)] {
+        let corner = Pos2::new(x + dx, y + dy);
+        let along_x = Rect::from_two_pos(corner, corner + Vec2::new(dx * LONG * 0.8, dy * THICK));
+        let along_y = Rect::from_two_pos(corner, corner + Vec2::new(dx * THICK, dy * LONG * 0.8));
+        let zone = Rect::from_two_pos(Pos2::new(x, y), Pos2::new(x + dx * (REACH + 6.0), y + dy * (REACH + 6.0)));
+        let grab = resize(left, !left, top, !top);
+        tabs.push((along_x, zone, grab));
+        tabs.push((along_y, zone, grab));
+    }
+
+    tabs
 }
 
 fn cursor_for(grab: Grab) -> egui::CursorIcon {
