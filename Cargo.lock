@@ -5904,7 +5904,7 @@ dependencies = [
 
 [[package]]
 name = "yuva"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "chrono",
  "drag",
@@ -5918,6 +5918,7 @@ dependencies = [
  "raw-window-handle",
  "rayon",
  "rfd",
+ "ron",
  "serde",
  "serde_json",
  "tracing",

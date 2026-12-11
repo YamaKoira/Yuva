@@ -114,6 +114,8 @@ pub(crate) struct Settings {
     pub(crate) music_volume: f64,
     pub(crate) music_shuffle: bool,
     pub(crate) music_repeat: crate::music::Repeat,
+    /// Music mode's own window: [x, y, width, height] in points (pictures and videos keep theirs).
+    pub(crate) music_window: Option<[f32; 4]>,
 }
 
 impl Default for Settings {
@@ -151,6 +153,7 @@ impl Default for Settings {
             music_volume: 70.0,
             music_shuffle: false,
             music_repeat: crate::music::Repeat::Off,
+            music_window: None,
         }
     }
 }

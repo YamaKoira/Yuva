@@ -377,6 +377,10 @@ struct Yuva {
 
     /// Music mode (Yuva was started with sound files): the player view instead of the viewer.
     music: Option<music::MusicMode>,
+    /// Music mode's window size and place, put in place on the first frame ([x, y, w, h]; x, y NaN: anywhere).
+    music_window_pending: Option<[f32; 4]>,
+    /// When the music window got its own size (it is only remembered a moment later).
+    music_window_settled: Option<Instant>,
 }
 
 impl Yuva {
@@ -468,6 +472,8 @@ impl Yuva {
             load_error: None,
             audio_art: None,
             music: None,
+            music_window_pending: None,
+            music_window_settled: None,
         };
 
         fonts::install_fallback_fonts(&cc.egui_ctx);
@@ -677,6 +683,19 @@ impl Yuva {
     fn music_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
+        if let Some([x, y, width, height]) = self.music_window_pending.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, height)));
+
+            if x.is_finite() && y.is_finite() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x, y)));
+            }
+
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            // Don't remember the picture window's size as the music one's before the new one is in place.
+            self.music_window_settled = Some(Instant::now());
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+
         if self.window_logs == 0 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.window_logs = 2;
@@ -713,7 +732,55 @@ impl Yuva {
             self.show_settings(&ctx);
         }
 
+        self.remember_music_window(&ctx);
         self.save_settings_if_changed(&ctx, frame);
+    }
+}
+
+/// Music mode's window the first time (wide enough for the queue beside the player).
+const MUSIC_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
+
+/// The settings as saved, read before the window opens (eframe only hands them
+/// to the app once the window exists, and the window size is needed earlier).
+fn stored_settings() -> Option<Settings> {
+    // The same name eframe uses for its folder (see the viewport's app id below).
+    let app_id = if cfg!(target_os = "linux") { "yuva" } else { "Yuva" };
+    let file = eframe::storage_dir(app_id)?.join("app.ron");
+    let text = fs::read_to_string(file).ok()?;
+    let values: std::collections::HashMap<String, String> = ron::from_str(&text).ok()?;
+    ron::from_str(values.get(SETTINGS_KEY)?).ok()
+}
+
+impl Yuva {
+    /// Remember where the music window is and how big (not while minimised or maximised).
+    fn remember_music_window(&mut self, ctx: &egui::Context) {
+        if self.music_window_settled.is_none_or(|at| at.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+
+        let (inner, outer, minimized, maximized) = ctx.input(|i| {
+            let viewport = i.viewport();
+            (viewport.inner_rect, viewport.outer_rect, viewport.minimized, viewport.maximized)
+        });
+
+        if minimized == Some(true) || maximized == Some(true) {
+            return;
+        }
+
+        let (Some(inner), Some(outer)) = (inner, outer) else {
+            return;
+        };
+
+        // Windows parks minimised windows far off screen; never remember that.
+        if inner.width() < 200.0 || inner.height() < 120.0 || outer.min.x < -10_000.0 || outer.min.y < -10_000.0 {
+            return;
+        }
+
+        let window = [outer.min.x.round(), outer.min.y.round(), inner.width().round(), inner.height().round()];
+
+        if self.settings.music_window != Some(window) {
+            self.settings.music_window = Some(window);
+        }
     }
 }
 
@@ -817,6 +884,18 @@ fn main() -> eframe::Result {
         None => None,
     };
 
+    // Music mode has a window of its own: its own size and place, remembered in the
+    // settings, and it leaves the picture window's remembered size alone.
+    let music_window = if music_start.is_some() {
+        Some(
+            stored_settings()
+                .and_then(|settings| settings.music_window)
+                .unwrap_or([f32::NAN, f32::NAN, MUSIC_WINDOW_SIZE[0], MUSIC_WINDOW_SIZE[1]]),
+        )
+    } else {
+        None
+    };
+
     let options = eframe::NativeOptions {
         viewport: {
             let mut viewport = egui::ViewportBuilder::default()
@@ -824,6 +903,13 @@ fn main() -> eframe::Result {
                 .with_decorations(true)
                 .with_inner_size([1000.0, 700.0])
                 .with_min_inner_size([200.0, 200.0]);
+
+            // eframe puts back the picture window's last size and place whatever is
+            // asked here, so the music window starts hidden and gets its own on the
+            // first frame (in `music_frame`), then shows.
+            if music_window.is_some() {
+                viewport = viewport.with_visible(false);
+            }
 
             if let Some(icon) = window_icon() {
                 viewport = viewport.with_icon(icon);
@@ -839,7 +925,7 @@ fn main() -> eframe::Result {
 
             viewport
         },
-        persist_window: true,
+        persist_window: music_window.is_none(),
         // `--no-vsync` is for testing whether waiting for the display refresh
         // makes the window feel laggy to drag during video.
         glow_options: eframe::egui_glow::GlowConfiguration {
@@ -857,7 +943,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             tracing::debug!("Creating Yuva application");
 
-            let app = Yuva::new(cc, path.as_deref(), music_start);
+            let mut app = Yuva::new(cc, path.as_deref(), music_start);
+            app.music_window_pending = music_window;
             tracing::info!("Application initialized successfully");
 
             Ok(Box::new(app))
