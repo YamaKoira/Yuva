@@ -9,7 +9,7 @@ Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe
 ## Features
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
-- **Folder view (G) with Details, List and Icons layouts.** Icons shows thumbnails (Ctrl + mouse wheel changes the size); the layout is remembered. Folders show the custom icons and the "has loose files" marker set in [Yile](https://github.com/YamaKoira/Yile), read from the folder's own hidden `.yuva` folder or the drive's icon index (the folder's own wins), and Yile's default folder icons.
+- **Folder view (G) with Details, List and Icons layouts.** Icons shows thumbnails, videos included through ffmpeg (Ctrl + mouse wheel changes the size); the layout is remembered. Folders show the custom icons and the "has loose files" marker set in [Yile](https://github.com/YamaKoira/Yile), read from the folder's own hidden `.yuva` folder or the drive's icon index (the folder's own wins), and Yile's default folder icons.
 - **Fast folder navigation.** Use the arrow keys, or the previous/next buttons in the top-left corner (Fit and Gallery sit in the top-right corner), to move between images in the same folder. **Right-click** the previous/next buttons to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
 - **Zoom and pan.** Zoom with the mouse wheel, zooming around the cursor; drag to pan when zoomed in. Fit the image to the window again at any time.
 - **Animated images.** GIF and animated WebP files play in the viewer.

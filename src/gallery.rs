@@ -1508,6 +1508,7 @@ impl Yuva {
             .take()
             .unwrap_or_else(|| gallery_icons::GalleryIcons::new(&ctx));
         icons.poll(&ctx);
+        icons.set_ffmpeg(&self.settings.ffmpeg_path);
 
         let width = ui.available_width();
         let (cell_w, row_h, per_row) = match view {

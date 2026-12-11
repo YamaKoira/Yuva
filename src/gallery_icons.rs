@@ -19,9 +19,12 @@ use std::path::Component;
 use std::sync::{Condvar, mpsc::Receiver};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) const THUMB_PX: u32 = 192;
+pub(crate) const THUMB_PX: u32 = 256;
 const MAX_THUMBS: usize = 600;
 const THUMB_WORKERS: usize = 2;
+/// A thumbnail that couldn't be made is tried again after this long (a freshly cut clip may still be being
+/// written, or Yile may have made one since).
+const THUMB_RETRY: Duration = Duration::from_secs(8);
 
 // ---- drawing ------------------------------------------------------------------------------------------------
 
@@ -53,9 +56,14 @@ pub(crate) fn paint_icon(p: &Painter, rect: Rect, kind: IconKind, ext: &str, dim
         let r = rect.shrink2(Vec2::new(w * 0.04, h * 0.1));
         let round = CornerRadius::same((w * 0.09).round().clamp(0.0, 255.0) as u8);
         let tab = Rect::from_min_size(r.min, Vec2::new(r.width() * 0.42, r.height() * 0.3));
-        p.rect_filled(tab, round, m(base.gamma_multiply(0.72)));
+        // Only the tab's top corners are round: its bottom runs straight into the back, so the left edge is one clean
+        // line (rounded bottom corners left little notches where the two meet).
+        // The darker back, fully opaque: tab and back overlap, and a see-through shade showed a lighter band there.
+        let back_color = Color32::from_rgb((base.r() as f32 * 0.72) as u8, (base.g() as f32 * 0.72) as u8, (base.b() as f32 * 0.72) as u8);
+        let tab_round = CornerRadius { nw: round.nw, ne: round.ne, sw: 0, se: 0 };
+        p.rect_filled(tab, tab_round, m(back_color));
         let back = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.14), r.max);
-        p.rect_filled(back, round, m(base.gamma_multiply(0.72)));
+        p.rect_filled(back, round, m(back_color));
 
         if loose {
             let (l, rr) = (r.left() + r.width() * 0.2, r.right() - r.width() * 0.16);
@@ -399,6 +407,8 @@ struct ThumbQueue {
     /// Path -> (frame last asked for, stamp, is video).
     pending: HashMap<PathBuf, (u64, (u64, u64), bool)>,
     running: HashSet<PathBuf>,
+    /// Settings > ffmpeg (empty: next to yuva.exe or on PATH), for video thumbnails.
+    ffmpeg_setting: String,
 }
 
 /// What a folder row should show.
@@ -417,6 +427,8 @@ pub(crate) struct GalleryIcons {
     defaults: [Option<IconRef>; 2],
     pictures: HashMap<IconRef, Option<TextureHandle>>,
     thumbs: HashMap<PathBuf, ((u64, u64), Option<TextureHandle>, u64)>,
+    /// Thumbnails that couldn't be made: (stamp, when), tried again after `THUMB_RETRY`.
+    failed: HashMap<PathBuf, ((u64, u64), Instant)>,
     thumb_queue: Arc<(Mutex<ThumbQueue>, Condvar)>,
     frame: u64,
 }
@@ -431,13 +443,40 @@ fn decode_icon(path: &Path) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
 }
 
-fn make_thumb(path: &Path, video: bool) -> Option<ColorImage> {
-    // Yile may have made one already (it also does videos, through ffmpeg).
+/// A frame of a video, made with ffmpeg: one second in (past black intros), or the first frame of shorter clips.
+fn video_thumb(ffmpeg: &str, path: &Path) -> Option<ColorImage> {
+    for seek in ["1", "0"] {
+        let mut command = std::process::Command::new(ffmpeg);
+        command
+            .args(["-v", "error", "-ss", seek, "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-vf"])
+            .arg(format!("scale={THUMB_PX}:{THUMB_PX}:force_original_aspect_ratio=decrease"))
+            .args(["-f", "image2pipe", "-c:v", "png", "-"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW: no console window flashing up.
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command.output().ok()?;
+        if output.status.success() && !output.stdout.is_empty() {
+            let img = image::load_from_memory(&output.stdout).ok()?.to_rgba8();
+            return Some(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()));
+        }
+    }
+    None
+}
+
+fn make_thumb(path: &Path, video: bool, ffmpeg_setting: &str) -> Option<ColorImage> {
+    // Yile may have made one already (it also does videos).
     if let Some(cached) = crate::yile_link::cached_thumbnail(path) {
         return Some(cached);
     }
     if video {
-        return None;
+        return video_thumb(&crate::convert::find_ffmpeg(ffmpeg_setting), path);
     }
     let picture = decode::load_oriented(path).ok()?;
     let small = picture.thumbnail(THUMB_PX, THUMB_PX).to_rgba8();
@@ -495,13 +534,13 @@ impl GalleryIcons {
                         if let Some((path, (_, stamp, video))) = next {
                             q.pending.remove(&path);
                             q.running.insert(path.clone());
-                            break (path, stamp, video);
+                            break (path, stamp, video, q.ffmpeg_setting.clone());
                         }
                         q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
                     }
                 };
-                let (path, stamp, video) = job;
-                let image = make_thumb(&path, video);
+                let (path, stamp, video, ffmpeg_setting) = job;
+                let image = make_thumb(&path, video, &ffmpeg_setting);
                 queue.0.lock().unwrap_or_else(|e| e.into_inner()).running.remove(&path);
                 let _ = tx.send(Reply::Thumb(path, stamp, image));
                 wake();
@@ -518,6 +557,7 @@ impl GalleryIcons {
             defaults: [None, None],
             pictures: HashMap::new(),
             thumbs: HashMap::new(),
+            failed: HashMap::new(),
             thumb_queue,
             frame: 0,
         }
@@ -549,9 +589,19 @@ impl GalleryIcons {
                 }
                 Reply::Thumb(path, stamp, image) => {
                     uploads += 1;
-                    let opts = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
-                    let tex = image.map(|img| ctx.load_texture(format!("thumb:{}", path.display()), img, opts));
-                    self.thumbs.insert(path, (stamp, tex, frame));
+                    match image {
+                        Some(img) => {
+                            let opts = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
+                            let tex = ctx.load_texture(format!("thumb:{}", path.display()), img, opts);
+                            self.failed.remove(&path);
+                            self.thumbs.insert(path, (stamp, Some(tex), frame));
+                        }
+                        None => {
+                            // Not for good: asked again after a while.
+                            self.failed.insert(path, (stamp, Instant::now()));
+                            ctx.request_repaint_after(THUMB_RETRY);
+                        }
+                    }
                 }
             }
         }
@@ -567,10 +617,19 @@ impl GalleryIcons {
         }
     }
 
+    /// Settings > ffmpeg, for video thumbnails.
+    pub(crate) fn set_ffmpeg(&self, setting: &str) {
+        let mut q = self.thumb_queue.0.lock().unwrap_or_else(|e| e.into_inner());
+        if q.ffmpeg_setting != setting {
+            q.ffmpeg_setting = setting.to_owned();
+        }
+    }
+
     /// F5: look everything up again (icons may have been changed in Yile).
     pub(crate) fn refresh(&mut self) {
         self.folders.clear();
         self.asked.clear();
+        self.failed.clear();
         let _ = self.folder_tx.send(FolderJob::Defaults);
     }
 
@@ -610,6 +669,10 @@ impl GalleryIcons {
         let stamp = (secs, size.unwrap_or(0));
         let frame = self.frame;
         let ready = self.thumbs.get(path).is_some_and(|(s, _, _)| *s == stamp);
+        let resting = self.failed.get(path).is_some_and(|(s, at)| *s == stamp && at.elapsed() < THUMB_RETRY);
+        if resting {
+            return None;
+        }
         if !ready {
             let (lock, cv) = &*self.thumb_queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -673,6 +736,27 @@ mod tests {
         fs::write(base.join("a.jpg"), b"x").unwrap();
         assert!(has_loose_files(&base));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn video_thumbnail_through_ffmpeg() {
+        let ffmpeg = crate::convert::find_ffmpeg("");
+        let dir = std::env::temp_dir().join(format!("yuva-vthumb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip-cut.mp4");
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25", "-t", "0.5", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("no ffmpeg here, skipping");
+            return;
+        }
+        // Half a second long: the 1 s seek finds nothing, the first frame is used instead.
+        let thumb = video_thumb(&ffmpeg, &clip).expect("a frame");
+        assert_eq!(thumb.size, [256, 144]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
