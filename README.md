@@ -3,7 +3,7 @@
 **An image viewer that is nothing but the image.**
 
 ![Yuva showing a picture: no toolbar, no status bar, no titlebar, only the picture](docs/screenshot.png)
-[Image source](https://yatheihei123.artstation.com/projects/1NQ6ZZ)
+*Artwork in the screenshot: [yatheihei123 on ArtStation](https://yatheihei123.artstation.com/projects/1NQ6ZZ)*
 
 Open a picture and that is all you see. No toolbar, no status bar, no thumbnail strip, not even a titlebar. The window is the picture, edge to edge.
 
