@@ -91,8 +91,14 @@ impl Yuva {
     }
 
     /// Picture or video on screen: the bar may hide (unless locked).
+    ///
+    /// A picture or video that is still loading counts too: started with a file,
+    /// the first frames come before the decoder (or mpv) has anything to show,
+    /// and the bar would flash in and out again.
     fn titlebar_auto_mode(&self) -> bool {
-        self.music.is_none() && self.gallery.is_none() && self.has_media()
+        self.music.is_none()
+            && self.gallery.is_none()
+            && (self.has_media() || self.wanted.is_some() || self.video_active)
     }
 
     /// Draws the bar (on top of the content) and the resize grips.
