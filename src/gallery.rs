@@ -803,6 +803,12 @@ impl Yuva {
     /// The last image of a folder went away (moved, deleted): show the folder
     /// view instead of an empty window, so you can pick another folder.
     pub(crate) fn open_empty_gallery(&mut self, ctx: &egui::Context, dir: &Path) {
+        self.open_folder_view(ctx, dir, true);
+    }
+
+    /// The folder view at `dir`, with nothing to go back to. `emptied`: the
+    /// last image of the folder went away (says so).
+    pub(crate) fn open_folder_view(&mut self, ctx: &egui::Context, dir: &Path, emptied: bool) {
         if self.gallery.is_some() {
             self.relist_gallery();
             return;
@@ -814,12 +820,54 @@ impl Yuva {
             .position(|entry| entry.kind != EntryKind::Parent)
             .or(if entries.is_empty() { None } else { Some(0) });
 
-        tracing::info!(directory = %dir.display(), "Folder is empty, opening gallery");
+        tracing::info!(directory = %dir.display(), emptied, "Opening gallery without a file");
 
         self.gallery = Some(Gallery::new(dir.to_path_buf(), entries, selected, None, None));
 
-        self.set_notice("No images left in this folder", NOTICE_ERROR);
+        if emptied {
+            self.set_notice("No images left in this folder", NOTICE_ERROR);
+        }
         ctx.request_repaint();
+    }
+
+    /// Where the folder view opens when Yuva starts without a file (Settings >
+    /// Started without a file). A folder that's gone falls back to its nearest
+    /// existing parent, then the home folder.
+    pub(crate) fn start_folder(&self) -> Option<PathBuf> {
+        let chosen = match self.settings.start_folder {
+            StartFolder::Home => None,
+            StartFolder::Fixed => Some(self.settings.start_folder_path.trim()),
+            StartFolder::Last => Some(self.settings.last_folder.trim()),
+        }
+        .filter(|text| !text.is_empty())
+        .map(PathBuf::from);
+
+        chosen
+            .and_then(|path| path.ancestors().find(|dir| dir.is_dir()).map(Path::to_path_buf))
+            .or_else(home_folder)
+    }
+
+    /// Keeps `last_folder` pointing at the folder on screen (saved with the settings).
+    pub(crate) fn remember_last_folder(&mut self) {
+        if self.music.is_some() {
+            return;
+        }
+
+        let here = match self.gallery.as_ref() {
+            Some(gallery) => Some(gallery.dir.clone()),
+            None => self
+                .files
+                .get(self.current_file)
+                .and_then(|file| file.parent().map(Path::to_path_buf)),
+        };
+
+        if let Some(dir) = here.filter(|dir| !dir.as_os_str().is_empty()) {
+            let text = dir.to_string_lossy();
+
+            if self.settings.last_folder != text {
+                self.settings.last_folder = text.into_owned();
+            }
+        }
     }
 
     /// Show another folder inside the gallery.
@@ -1889,4 +1937,13 @@ impl Yuva {
         self.relist_gallery();
         ctx.request_repaint();
     }
+}
+
+/// The user's home folder (%USERPROFILE% on Windows, $HOME elsewhere).
+pub(crate) fn home_folder() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
 }

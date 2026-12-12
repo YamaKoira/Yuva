@@ -23,7 +23,7 @@ For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.co
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
 - **Folder view (G) with Details, List and Icons layouts.** Icons shows thumbnails, videos included through ffmpeg (Ctrl + mouse wheel changes the size); the layout is remembered. Folders show the custom icons and the "has loose files" marker set in [Yile](https://github.com/YamaKoira/Yile), read from the folder's own hidden `.yuva` folder or the drive's icon index (the folder's own wins), and Yile's default folder icons.
 - **Fast folder navigation.** Use the arrow keys, or click the middle of the window's left / right side (an arrow appears on hover; not while zoomed in), to move between images in the same folder. **Right-click** those sides to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
-- **Room for the picture.** Yuva draws its own titlebar and hides it over pictures and videos, so the media reaches the top of the window. Move the pointer to the top of the window and the bar fades in over the picture; it goes away as soon as the pointer leaves it. **Lock** (or **L**) keeps it showing and moves the picture down below it, without resizing the window. An image counter ("36 / 8374") comes in with the bar and shows for a moment after each image change; its pin keeps it showing until Yuva closes (Settings can turn it off). With the titlebar locked, the count is in its title instead. The folder view, the empty window and Music mode always show the titlebar. Settings > General > Use the system titlebar brings back the normal one.
+- **Room for the picture.** Yuva draws its own titlebar and hides it over pictures and videos, so the media reaches the top of the window. Move the pointer to the top of the window and the bar fades in over the picture; it goes away as soon as the pointer leaves it. **Lock** (or **L**) keeps it showing and moves the picture down below it, without resizing the window. An image counter ("36 / 8374") comes in with the bar and shows for a moment after each image change; its pin keeps it showing until Yuva closes (Settings can turn it off). With the titlebar locked, the count is in its title instead. The folder view and Music mode always show the titlebar. Settings > General > Use the system titlebar brings back the normal one.
 - **Right-click menu.** Fit and Gallery sit as icons on top of the menu, with Crop (pictures) or Editor (videos) right below them.
 - **Zoom and pan.** Zoom with the mouse wheel, zooming around the cursor; drag to pan when zoomed in. Fit the image to the window again at any time.
 - **Animated images.** GIF and animated WebP files play in the viewer.
@@ -36,6 +36,7 @@ For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.co
 - **Adjustable background.** Choose a solid background colour or a checkerboard for transparency.
 - **Open in external editor.** Configure an image editor and a video editor and launch the current file in them (right-click > File operation).
 - **Persistent settings.** Yuva remembers its settings between runs.
+- **Started without a file**, Yuva opens the folder view, at your home folder, a folder you choose, or wherever it was last (Settings > General > Started without a file).
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off.
 - **Music mode.** Started with sound files (from Yile, or "Open with" Yuva in Explorer), Yuva becomes a music player: cover art, title / artist / album, seek bar, shuffle, repeat and volume, with a queue you can reorder. Sound files can also be listed in the folder view and play like videos (Settings > Video > Include audio files).
 - **Optional clip cutting.** Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line video cutter: an Editor window turns the video seek bar into a start/end selector. Yuva works fully without it (see below).
@@ -210,6 +211,7 @@ The built-in **Settings → Controls** page also lists the controls, including t
 Open Settings with **S**. Available options include:
 
 - Yuva's own titlebar (hides over pictures and videos) or the system titlebar, and the image counter.
+- Where the folder view opens when Yuva starts without a file: home folder, a fixed folder, or the last folder.
 - Solid or checkerboard background, including a custom solid colour in hex format.
 - Favorites destination folder.
 - Image editor path and video editor path.

@@ -16,6 +16,7 @@ impl Yuva {
 
         let current = match target {
             PickTarget::FavoritesFolder => self.settings.favorites_dir.clone(),
+            PickTarget::StartFolder => self.settings.start_folder_path.clone(),
             PickTarget::ImageEditor => self.settings.image_editor.clone(),
             PickTarget::VideoEditor => self.settings.video_editor.clone(),
             PickTarget::Ffmpeg => self.settings.ffmpeg_path.clone(),
@@ -28,8 +29,13 @@ impl Yuva {
 
         std::thread::spawn(move || {
             let picked = match target {
-                PickTarget::FavoritesFolder => {
-                    let mut dialog = rfd::FileDialog::new().set_title("Choose favorites folder");
+                PickTarget::FavoritesFolder | PickTarget::StartFolder => {
+                    let title = if target == PickTarget::StartFolder {
+                        "Choose the start folder"
+                    } else {
+                        "Choose favorites folder"
+                    };
+                    let mut dialog = rfd::FileDialog::new().set_title(title);
 
                     if start.is_dir() {
                         dialog = dialog.set_directory(&start);
@@ -74,6 +80,7 @@ impl Yuva {
 
                     match target {
                         PickTarget::FavoritesFolder => self.settings.favorites_dir = text,
+                        PickTarget::StartFolder => self.settings.start_folder_path = text,
                         PickTarget::ImageEditor => self.settings.image_editor = text,
                         PickTarget::VideoEditor => self.settings.video_editor = text,
                         PickTarget::Ffmpeg => self.settings.ffmpeg_path = text,
@@ -178,6 +185,30 @@ impl Yuva {
                         .on_hover_text(
                             "Shows with the titlebar and for a moment after each image change; its pin keeps it showing until Yuva closes. The titlebar then leaves the count out.",
                         );
+
+                        ui.add_space(8.0);
+                        ui.strong("Started without a file");
+                        ui.label("The folder view opens at:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut self.settings.start_folder, StartFolder::Home, "Home folder");
+                            ui.radio_value(&mut self.settings.start_folder, StartFolder::Fixed, "This folder")
+                                .on_hover_text("The folder below");
+                            ui.radio_value(&mut self.settings.start_folder, StartFolder::Last, "The last folder")
+                                .on_hover_text("Where Yuva was when it last closed");
+                        });
+                        ui.add_enabled_ui(self.settings.start_folder == StartFolder::Fixed, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings.start_folder_path)
+                                        .desired_width(260.0)
+                                        .hint_text("Start folder"),
+                                );
+
+                                if ui.button("Browse...").clicked() {
+                                    browse = Some(PickTarget::StartFolder);
+                                }
+                            });
+                        });
 
                         ui.add_space(8.0);
                         ui.strong("Images");

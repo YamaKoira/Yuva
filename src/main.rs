@@ -498,6 +498,9 @@ impl Yuva {
         } else if let Some(path) = path {
             tracing::info!(path = %path.display(), "Opening startup image");
             app.open_path(&cc.egui_ctx, path);
+        } else if let Some(dir) = app.start_folder() {
+            tracing::info!(directory = %dir.display(), "Started without a file, opening the folder view");
+            app.open_folder_view(&cc.egui_ctx, &dir, false);
         }
 
         app
@@ -630,6 +633,8 @@ impl Yuva {
         } else {
             self.show_viewer(ui, frame);
         }
+
+        self.remember_last_folder();
 
         if self.confirm_delete.is_some() {
             self.show_delete_dialog(&ctx);

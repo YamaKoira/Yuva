@@ -34,6 +34,18 @@ pub(crate) enum GalleryView {
     Icons,
 }
 
+/// Where Yuva opens its folder view when started without a file.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) enum StartFolder {
+    /// The user's home folder.
+    #[default]
+    Home,
+    /// The folder chosen in Settings (`start_folder_path`).
+    Fixed,
+    /// Wherever Yuva was last (folder view or the open file's folder).
+    Last,
+}
+
 /// Right-click while dragging a file out toggles copy / move (Windows).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum DragToggle {
@@ -122,6 +134,12 @@ pub(crate) struct Settings {
     pub(crate) titlebar_locked: bool,
     /// "36 / 8374" pill in the top-left corner (with the titlebar, and briefly after each change).
     pub(crate) counter_pill: bool,
+    /// Started without a file: the folder view opens here.
+    pub(crate) start_folder: StartFolder,
+    /// The fixed start folder (StartFolder::Fixed).
+    pub(crate) start_folder_path: String,
+    /// The folder Yuva was last in (for StartFolder::Last; kept up to date always).
+    pub(crate) last_folder: String,
 }
 
 impl Default for Settings {
@@ -163,6 +181,9 @@ impl Default for Settings {
             system_titlebar: false,
             titlebar_locked: false,
             counter_pill: true,
+            start_folder: StartFolder::Home,
+            start_folder_path: String::new(),
+            last_folder: String::new(),
         }
     }
 }
@@ -171,6 +192,7 @@ impl Default for Settings {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PickTarget {
     FavoritesFolder,
+    StartFolder,
     ImageEditor,
     VideoEditor,
     Ffmpeg,
