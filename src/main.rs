@@ -416,7 +416,7 @@ impl Yuva {
         let loaded_settings: Settings = stored_settings.unwrap_or_default();
 
         // Before the first folder scan starts.
-        set_sort_by_type(loaded_settings.sort_by == SortBy::FileType);
+        set_sort_mode(loaded_settings.sort_by);
         video::set_show_videos(loaded_settings.show_videos);
         video::set_include_audio(loaded_settings.include_audio);
 
@@ -759,6 +759,35 @@ impl Yuva {
     }
 }
 
+/// Largest share of the screen a centred window opens at (each way).
+const CENTERED_MAX_SHARE: f32 = 0.8;
+
+/// "Centered" start: at most 80 % of the screen each way, so a window last
+/// snapped to half the screen (full height) doesn't open from edge to edge.
+///
+/// eframe has already centred the window when this runs, so the screen size
+/// follows from where it put it: x = (screen - width) / 2.
+fn fit_centered_window(mut builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    let (Some(size), Some(pos)) = (builder.inner_size, builder.position) else {
+        return builder;
+    };
+
+    let screen = Vec2::new(2.0 * pos.x + size.x, 2.0 * pos.y + size.y);
+    if screen.x <= 0.0 || screen.y <= 0.0 {
+        return builder;
+    }
+
+    let fitted = size.min(screen * CENTERED_MAX_SHARE);
+    if fitted != size {
+        tracing::debug!(?size, ?fitted, "Centered window shrunk to fit the screen");
+        builder = builder
+            .with_inner_size(fitted)
+            .with_position(((screen - fitted) / 2.0).to_pos2());
+    }
+
+    builder
+}
+
 /// Music mode's window the first time (wide enough for the queue beside the player).
 const MUSIC_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
 
@@ -918,6 +947,9 @@ fn main() -> eframe::Result {
         None
     };
 
+    let centered = music_window.is_none()
+        && stored_settings().is_some_and(|settings| settings.window_start == WindowStart::Centered);
+
     let options = eframe::NativeOptions {
         viewport: {
             let mut viewport = egui::ViewportBuilder::default()
@@ -951,8 +983,8 @@ fn main() -> eframe::Result {
         persist_window: music_window.is_none(),
         // "Centered" in Settings: eframe still puts back the last size (and
         // maximised state), but places the window in the middle of the main screen.
-        centered: music_window.is_none()
-            && stored_settings().is_some_and(|settings| settings.window_start == WindowStart::Centered),
+        centered,
+        window_builder: centered.then(|| Box::new(fit_centered_window) as eframe::WindowBuilderHook),
         // `--no-vsync` is for testing whether waiting for the display refresh
         // makes the window feel laggy to drag during video.
         glow_options: eframe::egui_glow::GlowConfiguration {

@@ -376,6 +376,8 @@ impl Yuva {
                             ui.label("Sort by:");
                             ui.radio_value(&mut self.settings.sort_by, SortBy::Filename, "Filename");
                             ui.radio_value(&mut self.settings.sort_by, SortBy::FileType, "File type");
+                            ui.radio_value(&mut self.settings.sort_by, SortBy::MediaType, "Media type")
+                                .on_hover_text("Images first, then videos, then sound files; each by name (as in Yile)");
                         });
 
                         #[cfg(windows)]

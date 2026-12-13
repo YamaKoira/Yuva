@@ -1909,13 +1909,11 @@ impl Yuva {
 
     /// Settings > Sort by changed: re-order the file list and the folder view.
     pub(crate) fn apply_sort_setting(&mut self, ctx: &egui::Context) {
-        let by_type = self.settings.sort_by == SortBy::FileType;
-
-        if by_type == sort_by_type() {
+        if sort_mode_is(self.settings.sort_by) {
             return;
         }
 
-        set_sort_by_type(by_type);
+        set_sort_mode(self.settings.sort_by);
 
         let current = self.files.get(self.current_file).cloned();
         sort_files(&mut self.files);

@@ -29,27 +29,50 @@ pub(crate) fn supported_image(path: &Path) -> bool {
         })
 }
 
-/// Settings > Sort by: false = by file name, true = by file type (extension,
-/// then name). A global so the background folder scans use it too.
-static SORT_BY_TYPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Settings > Sort by, as a number (see `SortBy`). A global so the
+/// background folder scans use it too.
+static SORT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-pub(crate) fn set_sort_by_type(on: bool) {
-    SORT_BY_TYPE.store(on, Ordering::Relaxed);
+fn sort_mode_number(sort: SortBy) -> u8 {
+    match sort {
+        SortBy::Filename => 0,
+        SortBy::FileType => 1,
+        SortBy::MediaType => 2,
+    }
 }
 
-pub(crate) fn sort_by_type() -> bool {
-    SORT_BY_TYPE.load(Ordering::Relaxed)
+pub(crate) fn set_sort_mode(sort: SortBy) {
+    SORT_MODE.store(sort_mode_number(sort), Ordering::Relaxed);
 }
 
-/// Sort key for a file: (extension if sorting by type, lowercase name, name).
-pub(crate) fn file_sort_key(path: &Path) -> (String, String, String) {
+pub(crate) fn sort_mode_is(sort: SortBy) -> bool {
+    SORT_MODE.load(Ordering::Relaxed) == sort_mode_number(sort)
+}
+
+/// Media type rank, the same order as Yile's "Media type" grouping:
+/// images, videos, sound files (folders come first on their own).
+fn media_rank(path: &Path) -> u8 {
+    if video::is_audio_path(path) {
+        2
+    } else if video::is_video_path(path) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Sort key for a file: (media type rank, extension, lowercase name, name).
+/// The rank is only used by "Media type" and the extension only by "File type".
+pub(crate) fn file_sort_key(path: &Path) -> (u8, String, String, String) {
     let name = path
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
 
-    let kind = if sort_by_type() {
+    let rank = if sort_mode_is(SortBy::MediaType) { media_rank(path) } else { 0 };
+
+    let kind = if sort_mode_is(SortBy::FileType) {
         path.extension()
             .map(|extension| extension.to_string_lossy().to_lowercase())
             .unwrap_or_default()
@@ -57,7 +80,7 @@ pub(crate) fn file_sort_key(path: &Path) -> (String, String, String) {
         String::new()
     };
 
-    (kind, name.to_lowercase(), name)
+    (rank, kind, name.to_lowercase(), name)
 }
 
 pub(crate) fn sort_files(files: &mut [PathBuf]) {

@@ -20,6 +20,8 @@ pub(crate) enum SortBy {
     #[default]
     Filename,
     FileType,
+    /// Images, then videos, then sound files (as Yile's "Media type"), each by name.
+    MediaType,
 }
 
 /// How the folder view lays out its items (like Yile's views).
