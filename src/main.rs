@@ -949,6 +949,10 @@ fn main() -> eframe::Result {
             viewport
         },
         persist_window: music_window.is_none(),
+        // "Centered" in Settings: eframe still puts back the last size (and
+        // maximised state), but places the window in the middle of the main screen.
+        centered: music_window.is_none()
+            && stored_settings().is_some_and(|settings| settings.window_start == WindowStart::Centered),
         // `--no-vsync` is for testing whether waiting for the display refresh
         // makes the window feel laggy to drag during video.
         glow_options: eframe::egui_glow::GlowConfiguration {

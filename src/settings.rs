@@ -46,6 +46,16 @@ pub(crate) enum StartFolder {
     Last,
 }
 
+/// Where the picture window opens (Music mode keeps its own place either way).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) enum WindowStart {
+    /// The size and place it had when Yuva last closed.
+    #[default]
+    Remember,
+    /// Centred on the main screen, at the size it last had.
+    Centered,
+}
+
 /// Right-click while dragging a file out toggles copy / move (Windows).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum DragToggle {
@@ -134,6 +144,8 @@ pub(crate) struct Settings {
     pub(crate) titlebar_locked: bool,
     /// "36 / 8374" pill in the top-left corner (with the titlebar, and briefly after each change).
     pub(crate) counter_pill: bool,
+    /// Where the picture window opens: where it last was, or centred.
+    pub(crate) window_start: WindowStart,
     /// Started without a file: the folder view opens here.
     pub(crate) start_folder: StartFolder,
     /// The fixed start folder (StartFolder::Fixed).
@@ -181,6 +193,7 @@ impl Default for Settings {
             system_titlebar: false,
             titlebar_locked: false,
             counter_pill: true,
+            window_start: WindowStart::Remember,
             start_folder: StartFolder::Home,
             start_folder_path: String::new(),
             last_folder: String::new(),

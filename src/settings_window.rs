@@ -186,6 +186,22 @@ impl Yuva {
                             "Shows with the titlebar and for a moment after each image change; its pin keeps it showing until Yuva closes. The titlebar then leaves the count out.",
                         );
 
+                        ui.label("Opens:");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.settings.window_start,
+                                WindowStart::Remember,
+                                "Where it was last",
+                            )
+                            .on_hover_text("The size and place it had when Yuva last closed");
+                            ui.radio_value(
+                                &mut self.settings.window_start,
+                                WindowStart::Centered,
+                                "Centered",
+                            )
+                            .on_hover_text("In the middle of the main screen, at the size it last had. Takes effect the next time Yuva starts.");
+                        });
+
                         ui.add_space(8.0);
                         ui.strong("Started without a file");
                         ui.label("The folder view opens at:");
