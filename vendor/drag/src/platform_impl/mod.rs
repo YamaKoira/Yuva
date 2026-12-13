@@ -12,3 +12,7 @@ mod platform;
 #[path = "macos/mod.rs"]
 mod platform;
 pub use platform::start_drag;
+
+/// YUVA PATCH: non-blocking drag-out (Windows only).
+#[cfg(target_os = "windows")]
+pub use platform::{start_drag_detached, DetachedDrop};

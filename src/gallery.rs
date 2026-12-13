@@ -1659,7 +1659,8 @@ impl Yuva {
     }
 
     /// Drag the selected files out of the window (Windows only, like in the
-    /// image view). Blocks until the drop is over.
+    /// image view). With "Keep video playing while dragging" on, the drag runs
+    /// on its own thread; otherwise this blocks until the drop is over.
     #[cfg(windows)]
     fn start_gallery_drag(
         &mut self,
@@ -1669,6 +1670,39 @@ impl Yuva {
         inside_pos: Pos2,
         paths: Vec<PathBuf>,
     ) {
+        // One drag at a time.
+        if self.drag_in_progress() {
+            return;
+        }
+
+        if self.settings.keep_playing_while_dragging {
+            tracing::debug!(count = paths.len(), "Starting detached file drag from gallery");
+
+            drag::set_toggle_mode(self.settings.drag_toggle.drag_mode());
+
+            match drag::start_drag_detached(
+                frame,
+                paths,
+                drag::Image::Raw(TRANSPARENT_DRAG_PREVIEW.to_vec()),
+            ) {
+                Ok(rx) => {
+                    self.pending_drag = Some(PendingDrag {
+                        rx,
+                        kind: DragKind::Gallery,
+                        inside_pos,
+                        started: Instant::now(),
+                    });
+                    ctx.request_repaint();
+                }
+                Err(error) => {
+                    tracing::error!(error = %error, "Could not start file drag from gallery");
+                    self.set_notice("Could not start drag", NOTICE_ERROR);
+                }
+            }
+
+            return;
+        }
+
         tracing::debug!(count = paths.len(), mode = ?mode, "Starting native file drag from gallery");
         let window_focused = ctx.input(|i| i.focused);
         let drag_began = Instant::now();
@@ -1714,24 +1748,28 @@ impl Yuva {
                     .map(|result| matches!(*result, Some(drag::DragResult::Dropped)))
                     .unwrap_or(false);
 
-                // 1 = copy. Anything else may have moved the files away, which
-                // can take a while: keep re-reading the folder for a few seconds.
-                let effect = drag::last_drop_effect();
-
-                tracing::debug!(dropped, effect, "Gallery drag finished");
-
-                if dropped && effect != 1 {
-                    let now = Instant::now();
-                    self.gallery_watch =
-                        Some((now + Duration::from_millis(500), now + Duration::from_secs(6)));
-                } else {
-                    self.relist_gallery();
-                }
+                self.gallery_drag_finished(dropped, drag::last_drop_effect());
             }
             Err(error) => {
                 tracing::error!(error = %error, "Could not start file drag from gallery");
                 self.set_notice("Could not start drag", NOTICE_ERROR);
             }
+        }
+    }
+
+    /// After a drag out of the folder view (blocking or detached).
+    #[cfg(windows)]
+    pub(crate) fn gallery_drag_finished(&mut self, dropped: bool, effect: u32) {
+        tracing::debug!(dropped, effect, "Gallery drag finished");
+
+        // 1 = copy. Anything else may have moved the files away, which can
+        // take a while: keep re-reading the folder for a few seconds.
+        if dropped && effect != 1 {
+            let now = Instant::now();
+            self.gallery_watch =
+                Some((now + Duration::from_millis(500), now + Duration::from_secs(6)));
+        } else {
+            self.relist_gallery();
         }
     }
 

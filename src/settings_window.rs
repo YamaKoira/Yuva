@@ -401,6 +401,12 @@ impl Yuva {
                             });
 
                             ui.small("If the toggle does nothing, try Key injection.");
+
+                            ui.checkbox(
+                                &mut self.settings.keep_playing_while_dragging,
+                                "Keep video playing while dragging",
+                            )
+                            .on_hover_text("The window keeps drawing during a drag. Off: a video lets go of its file and pauses until the drop is over (the old way)");
                         }
 
                         if video::ENABLED {

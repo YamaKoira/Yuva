@@ -224,9 +224,39 @@ impl Yuva {
         mode: drag::DragMode,
         inside_pos: Pos2,
     ) {
+        // One drag at a time.
+        if self.drag_in_progress() {
+            return;
+        }
+
         let Some(path) = self.files.get(self.current_file).cloned() else {
             return;
         };
+
+        if self.settings.keep_playing_while_dragging {
+            tracing::debug!(path = %path.display(), "Starting detached file drag");
+
+            drag::set_toggle_mode(self.settings.drag_toggle.drag_mode());
+
+            match drag::start_drag_detached(
+                frame,
+                vec![path.clone()],
+                drag::Image::Raw(TRANSPARENT_DRAG_PREVIEW.to_vec()),
+            ) {
+                Ok(rx) => {
+                    self.pending_drag = Some(PendingDrag {
+                        rx,
+                        kind: DragKind::Image(path),
+                        inside_pos,
+                        started: Instant::now(),
+                    });
+                    ctx.request_repaint();
+                }
+                Err(error) => self.drag_failed(&path, &error.to_string()),
+            }
+
+            return;
+        }
 
         tracing::debug!(
             path = %path.display(),
@@ -316,26 +346,7 @@ impl Yuva {
                     ctx.request_repaint_after(MOVE_CHECK_INTERVAL);
                 }
             }
-            Err(error) => {
-                let text = path.to_string_lossy();
-
-                tracing::error!(
-                    path = %path.display(),
-                    path_chars = text.chars().count(),
-                    verbatim_prefix = text.starts_with(r"\\?\"),
-                    error = %error,
-                    "Could not start file drag"
-                );
-
-                if text.chars().count() >= 260 {
-                    self.set_notice(
-                        "Can't drag: the path is too long for Windows. Shorten the name",
-                        NOTICE_ERROR,
-                    );
-                } else {
-                    self.set_notice("Could not start drag", NOTICE_ERROR);
-                }
-            }
+            Err(error) => self.drag_failed(&path, &error.to_string()),
         }
 
         if let Some(resume) = video_resume {
@@ -344,6 +355,120 @@ impl Yuva {
                 self.video_resume = Some(resume);
             } else {
                 self.resume_video(ctx, resume);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn drag_failed(&mut self, path: &Path, error: &str) {
+        let text = path.to_string_lossy();
+
+        tracing::error!(
+            path = %path.display(),
+            path_chars = text.chars().count(),
+            verbatim_prefix = text.starts_with(r"\\?\"),
+            error = %error,
+            "Could not start file drag"
+        );
+
+        if text.chars().count() >= 260 {
+            self.set_notice(
+                "Can't drag: the path is too long for Windows. Shorten the name",
+                NOTICE_ERROR,
+            );
+        } else {
+            self.set_notice("Could not start drag", NOTICE_ERROR);
+        }
+    }
+
+    /// Is a file being dragged out right now (on its own thread)?
+    pub(crate) fn drag_in_progress(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.pending_drag.is_some()
+        }
+
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Each frame: has the detached drag finished? Then do what the blocking
+    /// drag did once `start_drag` returned.
+    #[cfg(windows)]
+    pub(crate) fn poll_pending_drag(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let Some(pending) = self.pending_drag.as_ref() else {
+            return;
+        };
+
+        let outcome = match pending.rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // Keep checking even when nothing else asks for a frame.
+                ctx.request_repaint_after(Duration::from_millis(30));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the drag thread ended without a result".to_owned())
+            }
+        };
+
+        let Some(pending) = self.pending_drag.take() else {
+            return;
+        };
+
+        tracing::debug!(
+            drag_duration_ms = pending.started.elapsed().as_millis() as u64,
+            ok = outcome.is_ok(),
+            "Detached drag finished"
+        );
+
+        // The drag ate the button release; tell egui about it.
+        release_stuck_left_button(frame, pending.inside_pos, ctx.pixels_per_point());
+        self.ignore_stale_primary = true;
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+
+        match (pending.kind, outcome) {
+            (DragKind::Image(path), Ok(drop)) => {
+                let dropped = matches!(drop.result, drag::DragResult::Dropped);
+
+                tracing::debug!(
+                    path = %path.display(),
+                    dropped,
+                    effect = drop.effect,
+                    "Native drag operation returned"
+                );
+
+                // 1 = copy: the file stays, the video just keeps playing.
+                // Anything else: watch for the file to go. The video never
+                // stopped, so waiting longer for a real move costs nothing.
+                if dropped && drop.effect != 1 {
+                    let timeout = if drop.effect == 2 {
+                        Duration::from_secs(30)
+                    } else {
+                        MOVE_CHECK_TIMEOUT
+                    };
+
+                    self.pending_moved_file = Some(PendingMove {
+                        path,
+                        started_at: Instant::now(),
+                        timeout,
+                    });
+
+                    ctx.request_repaint_after(MOVE_CHECK_INTERVAL);
+                }
+            }
+            (DragKind::Image(path), Err(error)) => self.drag_failed(&path, &error),
+            (DragKind::Gallery, Ok(drop)) => {
+                let dropped = matches!(drop.result, drag::DragResult::Dropped);
+                self.gallery_drag_finished(dropped, drop.effect);
+            }
+            (DragKind::Gallery, Err(error)) => {
+                tracing::error!(error = %error, "Could not start file drag from gallery");
+                self.set_notice("Could not start drag", NOTICE_ERROR);
             }
         }
     }

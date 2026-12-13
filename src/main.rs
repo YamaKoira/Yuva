@@ -134,6 +134,25 @@ struct PendingMove {
     timeout: Duration,
 }
 
+/// A drag-out running on its own thread (see `start_drag_detached` in the
+/// vendored drag crate), so the window keeps drawing and videos keep playing.
+#[cfg(windows)]
+struct PendingDrag {
+    rx: std::sync::mpsc::Receiver<Result<drag::DetachedDrop, String>>,
+    kind: DragKind,
+    /// Where egui last saw the pointer, for the fake button release.
+    inside_pos: Pos2,
+    started: Instant,
+}
+
+#[cfg(windows)]
+enum DragKind {
+    /// The file on screen in the image view.
+    Image(PathBuf),
+    /// Selected files in the folder view.
+    Gallery,
+}
+
 /// Every control, for the cheat sheet in the settings window.
 const CONTROLS: &[(&str, &str)] = &[
     ("Left / Right", "Previous / next image"),
@@ -306,6 +325,8 @@ struct Yuva {
     files: Vec<PathBuf>,
     current_file: usize,
     pending_moved_file: Option<PendingMove>,
+    #[cfg(windows)]
+    pending_drag: Option<PendingDrag>,
 
     loader: Loader,
     wanted: Option<Wanted>,
@@ -443,6 +464,8 @@ impl Yuva {
             files: Vec::new(),
             current_file: 0,
             pending_moved_file: None,
+            #[cfg(windows)]
+            pending_drag: None,
             loader: Loader::new(&cc.egui_ctx),
             wanted: None,
             rotation: None,
@@ -537,6 +560,28 @@ impl eframe::App for Yuva {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
+        // While a file is being dragged out, Windows owns the mouse, but keys and
+        // the wheel still reach this window. Nothing may act on them (Esc, Delete,
+        // arrows, zoom): the drag needs the file to stay put.
+        if self.drag_in_progress() {
+            ctx.input_mut(|i| {
+                i.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key { .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::PointerButton { .. }
+                            | egui::Event::MouseWheel { .. }
+                            | egui::Event::Zoom(_)
+                            | egui::Event::Copy
+                            | egui::Event::Cut
+                            | egui::Event::Paste(_)
+                    )
+                });
+                i.smooth_scroll_delta = Vec2::ZERO;
+            });
+        }
+
         // Dialogs are made owned windows of this one (see dialog_window.rs).
         #[cfg(windows)]
         crate::dialog_window::remember_main_window(frame);
@@ -612,6 +657,8 @@ impl Yuva {
 
         self.tick_dir_watch(&ctx);
         self.poll_transfer(&ctx);
+        #[cfg(windows)]
+        self.poll_pending_drag(&ctx, frame);
 
         // Coming back to the window (say from Explorer): pick up changes.
         let focus_gained = ctx.input(|i| {

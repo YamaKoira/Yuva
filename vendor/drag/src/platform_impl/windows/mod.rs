@@ -21,7 +21,7 @@ use windows::{
         Storage::FileSystem::GetShortPathNameW,
         System::Com::*,
         System::Memory::*,
-        System::Ole::{DoDragDrop, OleInitialize},
+        System::Ole::{DoDragDrop, OleInitialize, OleUninitialize},
         System::Ole::{
             IDropSource, IDropSource_Impl, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE,
         },
@@ -76,6 +76,17 @@ fn left_button_physically_down() -> bool {
     }
 }
 
+/// YUVA PATCH: is Esc held right now?
+fn escape_physically_down() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    const VK_ESCAPE: i32 = 0x1B;
+    // SAFETY: plain Win32 call without pointers.
+    unsafe { (GetAsyncKeyState(VK_ESCAPE) as u16 & 0x8000) != 0 }
+}
+
 #[implement(IDropSource)]
 struct DummyDropSource(());
 
@@ -91,7 +102,9 @@ impl IDropSource_Impl for DropSource {
         // YUVA PATCH: right-click toggles copy/move (see the toggle module).
         toggle::query(grfkeystate.0);
 
-        if fescapepressed.as_bool() {
+        if fescapepressed.as_bool() || escape_physically_down() {
+            // YUVA PATCH: a drag running on its own thread may not see the Esc key
+            // message if Windows doesn't share the input state; ask the hardware too.
             DRAGDROP_S_CANCEL
         } else if (grfkeystate & MK_LBUTTON) == MODIFIERKEYS_FLAGS(0) && !left_button_physically_down() {
             // YUVA PATCH: OLE's key state comes from the thread's input state, which can still
@@ -348,6 +361,132 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
         Ok(())
     } else {
         Err(crate::Error::UnsupportedWindowHandle)
+    }
+}
+
+/// YUVA PATCH: how a drag started with [`start_drag_detached`] ended.
+#[derive(Debug, Clone, Copy)]
+pub struct DetachedDrop {
+    pub result: DragResult,
+    /// DROPEFFECT bits the target reported: 0 = none, 1 = copy, 2 = move.
+    pub effect: u32,
+}
+
+/// YUVA PATCH: drag files out without blocking the calling (UI) thread.
+///
+/// Windows' drag loop (`DoDragDrop`) only returns once the drop is over, so on
+/// the UI thread nothing gets drawn meanwhile and a playing video freezes. This
+/// runs the loop on a thread of its own instead. That thread shares the input
+/// state with the window's thread (`AttachThreadInput`), so mouse capture, Esc,
+/// Ctrl/Shift and the right-click toggle behave as if the drag ran on the UI
+/// thread. The result arrives on the returned channel when the drop is over.
+///
+/// Must be called on the thread that owns the window, while the left button is
+/// held (like [`start_drag`]).
+pub fn start_drag_detached<W: HasWindowHandle>(
+    handle: &W,
+    files: Vec<PathBuf>,
+    image: Image,
+) -> crate::Result<std::sync::mpsc::Receiver<std::result::Result<DetachedDrop, String>>> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    let Ok(RawWindowHandle::Win32(_)) = handle.window_handle().map(|h| h.as_raw()) else {
+        return Err(crate::Error::UnsupportedWindowHandle);
+    };
+
+    // Problems with the paths show up right away, as with start_drag.
+    let mut paths = Vec::new();
+    for f in files {
+        paths.push(dunce::canonicalize(f)?);
+    }
+
+    // SAFETY: plain Win32 call.
+    let ui_thread = unsafe { GetCurrentThreadId() };
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    std::thread::Builder::new()
+        .name("drag-out".into())
+        .spawn(move || {
+            let outcome = run_detached(ui_thread, &paths, image);
+            let _ = tx.send(outcome);
+        })
+        .map_err(crate::Error::Io)?;
+
+    Ok(rx)
+}
+
+fn run_detached(
+    ui_thread: u32,
+    paths: &[PathBuf],
+    image: Image,
+) -> std::result::Result<DetachedDrop, String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn AttachThreadInput(attach: u32, attach_to: u32, on: i32) -> i32;
+    }
+
+    // SAFETY: every drag thread needs OLE of its own; undone below.
+    if let Err(error) = unsafe { OleInitialize(Some(std::ptr::null_mut())) } {
+        return Err(format!("OleInitialize failed: {error}"));
+    }
+
+    // SAFETY: plain Win32 calls with thread ids of this process.
+    let me = unsafe { GetCurrentThreadId() };
+    let attached = unsafe { AttachThreadInput(me, ui_thread, 1) } != 0;
+
+    // All COM objects live (and are released) inside this call, before OLE
+    // is shut down for the thread.
+    let outcome = detached_drag_loop(paths, image);
+
+    // SAFETY: undoing the calls above.
+    unsafe {
+        if attached {
+            AttachThreadInput(me, ui_thread, 0);
+        }
+        OleUninitialize();
+    }
+
+    outcome
+}
+
+fn detached_drag_loop(paths: &[PathBuf], image: Image) -> std::result::Result<DetachedDrop, String> {
+    let data_object: IDataObject =
+        get_file_data_object(paths).ok_or_else(|| "failed to start drag".to_string())?;
+    let drop_source: IDropSource = DropSource::new().into();
+
+    // Right-click copy/move toggle: reset, and undo any key tweak at the end
+    // (while this thread still shares the input state).
+    toggle::begin();
+    let _toggle_guard = toggle::Guard;
+
+    unsafe {
+        if let Some(drag_image) = get_drag_image(image) {
+            if let Ok(helper) = create_instance::<IDragSourceHelper>(&CLSID_DragDropHelper) {
+                let _ = helper.InitializeFromBitmap(&drag_image, &data_object);
+            }
+        }
+
+        let mut out_dropeffect = DROPEFFECT::default();
+        // Both effects, so Ctrl (copy) / Shift (move) work mid-drag.
+        let effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        let drop_result = DoDragDrop(&data_object, &drop_source, effect, &mut out_dropeffect);
+        crate::set_last_drop_effect(out_dropeffect.0 as u32);
+
+        Ok(DetachedDrop {
+            result: if drop_result == DRAGDROP_S_DROP {
+                DragResult::Dropped
+            } else {
+                DragResult::Cancel
+            },
+            effect: out_dropeffect.0 as u32,
+        })
     }
 }
 

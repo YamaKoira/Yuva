@@ -91,6 +91,9 @@ pub(crate) struct Settings {
     pub(crate) sort_by: SortBy,
     /// Right-click while dragging toggles copy / move.
     pub(crate) drag_toggle: DragToggle,
+    /// Run the drag-out on its own thread, so a playing video keeps playing.
+    /// Off: the old way (the video lets go of its file during the drag).
+    pub(crate) keep_playing_while_dragging: bool,
     /// Leave videos out of the folder view and navigation when off.
     pub(crate) show_videos: bool,
     pub(crate) video_loop: bool,
@@ -167,6 +170,7 @@ impl Default for Settings {
             wrap_around: true,
             sort_by: SortBy::Filename,
             drag_toggle: DragToggle::ThreadState,
+            keep_playing_while_dragging: true,
             show_videos: true,
             video_loop: true,
             video_muted: false,

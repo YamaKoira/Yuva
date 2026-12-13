@@ -85,6 +85,8 @@ use std::path::PathBuf;
 
 mod platform_impl;
 pub use platform_impl::start_drag;
+#[cfg(target_os = "windows")]
+pub use platform_impl::{start_drag_detached, DetachedDrop};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
