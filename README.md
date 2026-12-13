@@ -193,8 +193,9 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | Folder view path bar | Click a folder name to jump back to it; click empty space in the bar to type or paste another folder (Enter goes there, Esc cancels) |
 | **Up** button / **Backspace** | In the folder view: up one folder |
 | Folder view: selecting | **Click** selects, **Ctrl+click** adds or removes, **Shift+click** selects a range, **Ctrl+A** selects all; **double-click** or **Enter** opens |
-| Folder view keys | **Up / Down / PageUp / PageDown / Home / End** move (with **Shift**: extend the selection), **F2** rename, **Delete** move to trash, **Shift+Delete** delete, **Insert** copy to favorites, **Alt+Enter** properties, **F5** refresh |
-| Folder view: right-click | Menu for the selected files: open, open in new instance, copy to favorites, rotate, open in editor, rename, delete / trash, copy path, show in file manager, properties |
+| Folder view keys | **Up / Down / PageUp / PageDown / Home / End** move (with **Shift**: extend the selection), **F2** rename (files and folders), **Delete** move to trash, **Shift+Delete** delete, **Ctrl+C / Ctrl+X / Ctrl+V** copy, cut and paste files (the Windows clipboard, so they go to and from Explorer and Yile), **Ctrl+Shift+N** new folder, **Insert** copy to favorites, **Alt+Enter** properties, **F5** refresh |
+| Folder view: right-click | Menu for the selection (files and folders): open, open in new instance, copy to favorites, cut / copy / paste, rotate, open in editor, rename, duplicate, copy or move to a folder, delete / trash, new folder, copy path, show in file manager (Yile when it's installed), properties. On empty space: paste, new folder, refresh |
+| Folder changes | The folder on screen is watched: files added, removed or renamed by other programs show up by themselves |
 | Folder view: drag | Drag the selected files out of the window (Windows). Hold **Ctrl** to copy instead of move |
 | Top edge of the window | Titlebar: fades in over the picture. Drag it to move the window, double-click to maximise |
 | **L** or **Lock** in the titlebar | Keep the titlebar showing; the picture moves down below it (remembered) |

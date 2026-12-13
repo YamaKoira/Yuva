@@ -146,6 +146,8 @@ pub(crate) struct Settings {
     pub(crate) titlebar_locked: bool,
     /// "36 / 8374" pill in the top-left corner (with the titlebar, and briefly after each change).
     pub(crate) counter_pill: bool,
+    /// The counter pill is pinned (keeps showing), remembered.
+    pub(crate) counter_pinned: bool,
     /// Where the picture window opens: where it last was, or centred.
     pub(crate) window_start: WindowStart,
     /// Started without a file: the folder view opens here.
@@ -195,6 +197,7 @@ impl Default for Settings {
             system_titlebar: false,
             titlebar_locked: false,
             counter_pill: true,
+            counter_pinned: false,
             window_start: WindowStart::Remember,
             start_folder: StartFolder::Home,
             start_folder_path: String::new(),

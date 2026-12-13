@@ -10,10 +10,9 @@ const PILL_HEIGHT: f32 = 32.0;
 /// How long the counter stays after each image change.
 const COUNTER_FLASH: Duration = Duration::from_millis(1500);
 
-/// The image counter. Pinning lasts until Yuva closes (not remembered).
+/// The image counter. Whether it's pinned lives in the settings (remembered).
 #[derive(Default)]
 pub(crate) struct CounterPill {
-    pinned: bool,
     /// Shown until then after an image change.
     flash_until: Option<Instant>,
     /// The image last counted, to notice a change.
@@ -70,7 +69,7 @@ impl Yuva {
         let rect = Rect::from_min_size(top_left, Vec2::new(14.0 + galley.size().x + 6.0 + pin_width, PILL_HEIGHT));
 
         let hovered = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p));
-        let wanted = self.counter.pinned || bar_showing || flashing || (hovered && self.counter.shown);
+        let wanted = self.settings.counter_pinned || bar_showing || flashing || (hovered && self.counter.shown);
         let time = if wanted { 0.12 } else { 0.2 };
         let opacity = ctx.animate_value_with_time(egui::Id::new("yuva-counter-pill"), wanted as u8 as f32, time);
 
@@ -103,20 +102,20 @@ impl Yuva {
             faded.rect_filled(pin_rect, 5.0, egui::Color32::from_white_alpha(30));
         }
 
-        let pin_color = if self.counter.pinned {
+        let pin_color = if self.settings.counter_pinned {
             egui::Color32::from_rgb(110, 160, 230)
         } else {
             egui::Color32::from_gray(170)
         };
-        paint_pin(&faded, pin_rect.center(), pin_color, self.counter.pinned);
+        paint_pin(&faded, pin_rect.center(), pin_color, self.settings.counter_pinned);
 
         if let Some(pin) = pin {
             if pin.clicked() {
-                self.counter.pinned = !self.counter.pinned;
+                self.settings.counter_pinned = !self.settings.counter_pinned;
                 ctx.request_repaint();
             }
 
-            let tip = if self.counter.pinned { "Unpin: show only with the titlebar" } else { "Pin: keep showing (until Yuva closes)" };
+            let tip = if self.settings.counter_pinned { "Unpin: show only with the titlebar" } else { "Pin: keep showing" };
             pin.on_hover_text(tip);
         }
 

@@ -224,6 +224,22 @@ impl Yuva {
     }
 
     pub(crate) fn open_rename_path(&mut self, path: PathBuf) {
+        // A folder's whole name is edited (no extension split: "2024.12 trip" stays whole).
+        if path.is_dir() {
+            let stem = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.rename = Some(RenameState {
+                path,
+                stem,
+                extension: String::new(),
+                error: None,
+                focused_once: false,
+            });
+            return;
+        }
+
         let stem = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -875,9 +891,15 @@ impl Yuva {
             |ui| {
                 escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if let [only] = paths.as_slice() {
-                    ui.label(format!("Permanently delete \"{}\"?", file_name(only)));
+                    if only.is_dir() {
+                        ui.label(format!("Permanently delete the folder \"{}\" and everything in it?", file_name(only)));
+                    } else {
+                        ui.label(format!("Permanently delete \"{}\"?", file_name(only)));
+                    }
                 } else {
-                    ui.label(format!("Permanently delete {} files?", paths.len()));
+                    let folders = paths.iter().filter(|path| path.is_dir()).count();
+                    let what = if folders == 0 { "files" } else { "items" };
+                    ui.label(format!("Permanently delete {} {what}?", paths.len()));
                 }
                 ui.label("This cannot be undone.");
                 ui.add_space(8.0);

@@ -55,6 +55,8 @@ mod music;
 mod instance;
 mod titlebar;
 mod overlays;
+mod dirwatch;
+mod gallery_ops;
 
 use convert::*;
 use crop::*;
@@ -322,6 +324,16 @@ struct Yuva {
     /// (next re-read, stop) while files dragged out of the folder view may
     /// still be moving away.
     gallery_watch: Option<(Instant, Instant)>,
+    /// Watches the folder on screen for changes made by other programs.
+    dir_watch: Option<dirwatch::DirWatch>,
+    /// A copy / move running in the background (folder view: paste, copy to, duplicate).
+    transfer: Option<gallery_ops::TransferTask>,
+    /// The running transfer is a cut-and-paste (clear the clipboard when it's done).
+    transfer_cut: bool,
+    /// "Copy / Move to folder…": the files, move?, and the folder dialog's answer.
+    transfer_pick: Option<(Vec<PathBuf>, bool, Receiver<Option<PathBuf>>)>,
+    /// Ctrl+V was down last frame (files on the clipboard never reach egui as a paste).
+    paste_key_was_down: bool,
     properties: Option<FileProperties>,
     rename: Option<RenameState>,
     convert_task: Option<ConvertTask>,
@@ -444,6 +456,11 @@ impl Yuva {
             gallery: None,
             gallery_icons: None,
             gallery_watch: None,
+            dir_watch: None,
+            transfer: None,
+            transfer_cut: false,
+            transfer_pick: None,
+            paste_key_was_down: false,
             properties: None,
             rename: None,
             convert_task: None,
@@ -590,6 +607,9 @@ impl Yuva {
             self.refresh_files(&ctx, true);
         }
 
+        self.tick_dir_watch(&ctx);
+        self.poll_transfer(&ctx);
+
         // Coming back to the window (say from Explorer): pick up changes.
         let focus_gained = ctx.input(|i| {
             i.events
@@ -602,8 +622,13 @@ impl Yuva {
             && self.rename.is_none()
             && self.last_refresh.elapsed() > Duration::from_secs(2)
         {
-            self.refresh_files(&ctx, false);
             self.relist_gallery();
+            if !self.refresh_files(&ctx, false) {
+                // Busy loading or scanning: the folder watch retries it shortly.
+                if let Some(watch) = self.dir_watch.as_ref() {
+                    watch.defer();
+                }
+            }
         }
         self.poll_folder_pick();
         self.process_pending_move(&ctx);

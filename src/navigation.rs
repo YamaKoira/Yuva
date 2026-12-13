@@ -505,13 +505,13 @@ impl Yuva {
     /// Rescan the current folder in the background. Called by the Refresh
     /// button, F5, and when the window regains focus (e.g. after changing files
     /// in Explorer).
-    pub(crate) fn refresh_files(&mut self, ctx: &egui::Context, manual: bool) {
+    pub(crate) fn refresh_files(&mut self, ctx: &egui::Context, manual: bool) -> bool {
         if self.wanted.is_some() || self.scan_task.is_some() {
-            return;
+            return false;
         }
 
         let Some(current) = self.files.get(self.current_file).cloned() else {
-            return;
+            return true;
         };
 
         self.last_refresh = Instant::now();
@@ -525,6 +525,56 @@ impl Yuva {
         });
 
         self.scan_task = Some(ScanTask { rx, manual });
+        true
+    }
+
+    /// Keep a watch on the folder on screen (the gallery's folder, or the
+    /// current image's), and rescan it when another program changes it.
+    pub(crate) fn tick_dir_watch(&mut self, ctx: &egui::Context) {
+        let wanted: Option<PathBuf> = match self.gallery.as_ref() {
+            Some(gallery) => Some(gallery.dir.clone()),
+            None => self
+                .files
+                .get(self.current_file)
+                .and_then(|file| file.parent())
+                .map(Path::to_path_buf),
+        };
+
+        let Some(wanted) = wanted.filter(|dir| !dir.as_os_str().is_empty()) else {
+            self.dir_watch = None;
+            return;
+        };
+
+        if self.dir_watch.as_ref().map(|watch| watch.dir()) != Some(wanted.as_path()) {
+            self.dir_watch = Some(crate::dirwatch::DirWatch::new(&wanted, ctx));
+            return;
+        }
+
+        let due = self
+            .dir_watch
+            .as_ref()
+            .is_some_and(|watch| watch.take_due(ctx));
+        if !due {
+            return;
+        }
+
+        // Dialogs that point at a file keep the list as it is until they close.
+        if self.confirm_delete.is_some() || self.rename.is_some() {
+            if let Some(watch) = self.dir_watch.as_ref() {
+                watch.defer();
+            }
+            return;
+        }
+
+        tracing::debug!(dir = %wanted.display(), "Folder changed on disk, rescanning");
+        self.relist_gallery();
+
+        if !self.refresh_files(ctx, false) {
+            // A scan or a load is busy: try again shortly.
+            if let Some(watch) = self.dir_watch.as_ref() {
+                watch.defer();
+            }
+        }
     }
 
     pub(crate) fn poll_scan(&mut self, ctx: &egui::Context) {

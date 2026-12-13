@@ -99,6 +99,11 @@ mod owner {
     const GW_OWNER: u32 = 4;
     const GWLP_HWNDPARENT: i32 = -8;
 
+    /// Yuva's own window, once known (0 before the first frame).
+    pub(crate) fn main_window() -> isize {
+        MAIN.load(Ordering::Relaxed)
+    }
+
     /// Remember Yuva's own window (called from update with the main frame).
     pub(crate) fn remember_main_window(frame: &eframe::Frame) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -189,3 +194,5 @@ mod owner {
 
 #[cfg(windows)]
 pub(crate) use owner::remember_main_window;
+#[cfg(windows)]
+pub(crate) use owner::main_window;

@@ -59,6 +59,23 @@ struct DataObject {
 #[implement(IDropSource)]
 struct DropSource(());
 
+/// YUVA PATCH: is the (primary) mouse button really held right now?
+fn left_button_physically_down() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    const VK_LBUTTON: i32 = 0x01;
+    const VK_RBUTTON: i32 = 0x02;
+    const SM_SWAPBUTTON: i32 = 23;
+    // SAFETY: plain Win32 calls without pointers.
+    unsafe {
+        let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        (GetAsyncKeyState(key) as u16 & 0x8000) != 0
+    }
+}
+
 #[implement(IDropSource)]
 struct DummyDropSource(());
 
@@ -76,7 +93,11 @@ impl IDropSource_Impl for DropSource {
 
         if fescapepressed.as_bool() {
             DRAGDROP_S_CANCEL
-        } else if (grfkeystate & MK_LBUTTON) == MODIFIERKEYS_FLAGS(0) {
+        } else if (grfkeystate & MK_LBUTTON) == MODIFIERKEYS_FLAGS(0) && !left_button_physically_down() {
+            // YUVA PATCH: OLE's key state comes from the thread's input state, which can still
+            // say "up" when the window was only just brought back (a window above it minimised,
+            // or right after another drag). The drag then dropped on the spot and the first try
+            // did nothing. Ask the hardware state before calling it a drop.
             DRAGDROP_S_DROP
         } else {
             S_OK

@@ -201,6 +201,16 @@ pub(crate) enum GalleryAction {
     CopyPath(Vec<PathBuf>),
     Reveal(PathBuf),
     Properties(PathBuf),
+    /// Make "New folder" here and rename it.
+    NewFolder,
+    /// Files and folders to the clipboard; true = cut (the paste moves them).
+    Clipboard(Vec<PathBuf>, bool),
+    /// Paste files from the clipboard into the folder on screen.
+    Paste,
+    /// Copy (false) or move (true) to a folder picked in a dialog.
+    SendTo(Vec<PathBuf>, bool),
+    /// Copies next to the originals ("name (2).png").
+    Duplicate(Vec<PathBuf>),
 }
 
 /// What happened to one row this frame.
@@ -293,15 +303,51 @@ fn gallery_menu(ui: &mut egui::Ui, info: &MenuInfo, action: &mut Option<GalleryA
         }
     }
 
-    if count > 0 {
-        if ui.button(with_count("Copy to favorites")).clicked() {
-            *action = Some(GalleryAction::Favorite(info.files.clone()));
-            ui.close();
+    if count > 0 && ui.button(with_count("Copy to favorites")).clicked() {
+        *action = Some(GalleryAction::Favorite(info.files.clone()));
+        ui.close();
+    }
+
+    // Everything selected (files and folders) for the clipboard and file operations.
+    let all = info.paths.len();
+    let with_all = |label: &str| {
+        if all > 1 {
+            format!("{label} ({all})")
+        } else {
+            label.to_owned()
         }
+    };
+    let single_renamable = info
+        .single
+        .as_ref()
+        .filter(|(_, kind)| *kind != EntryKind::Parent)
+        .filter(|_| all <= 1)
+        .map(|(path, _)| path.clone());
 
-        ui.separator();
+    ui.separator();
 
-        ui.menu_button("File operation", |ui| {
+    if ui.add_enabled(all > 0, egui::Button::new(with_all("Cut")).shortcut_text("Ctrl+X")).clicked() {
+        *action = Some(GalleryAction::Clipboard(info.paths.clone(), true));
+        ui.close();
+    }
+
+    if ui.add_enabled(all > 0, egui::Button::new(with_all("Copy")).shortcut_text("Ctrl+C")).clicked() {
+        *action = Some(GalleryAction::Clipboard(info.paths.clone(), false));
+        ui.close();
+    }
+
+    if ui
+        .add_enabled(crate::gallery_ops::clipboard_has_files(), egui::Button::new("Paste").shortcut_text("Ctrl+V"))
+        .clicked()
+    {
+        *action = Some(GalleryAction::Paste);
+        ui.close();
+    }
+
+    ui.separator();
+
+    ui.menu_button("File operation", |ui| {
+        if count > 0 {
             ui.menu_button("Rotate", |ui| {
                 if ui.button("Rotate left").clicked() {
                     *action = Some(GalleryAction::Rotate(info.files.clone(), false));
@@ -319,29 +365,49 @@ fn gallery_menu(ui: &mut egui::Ui, info: &MenuInfo, action: &mut Option<GalleryA
                 ui.close();
             }
 
-            if let Some((path, kind)) = &info.single {
-                if is_file_kind(*kind) {
-                    ui.separator();
+            ui.separator();
+        }
 
-                    if ui.button("Rename (F2)").clicked() {
-                        *action = Some(GalleryAction::Rename(path.clone()));
-                        ui.close();
-                    }
-                }
+        if let Some(path) = single_renamable.as_ref() {
+            if ui.add(egui::Button::new("Rename").shortcut_text("F2")).clicked() {
+                *action = Some(GalleryAction::Rename(path.clone()));
+                ui.close();
+            }
+        }
+
+        if all > 0 {
+            if ui.button(with_all("Duplicate")).clicked() {
+                *action = Some(GalleryAction::Duplicate(info.paths.clone()));
+                ui.close();
+            }
+
+            if ui.button(with_all("Copy to folder…")).clicked() {
+                *action = Some(GalleryAction::SendTo(info.paths.clone(), false));
+                ui.close();
+            }
+
+            if ui.button(with_all("Move to folder…")).clicked() {
+                *action = Some(GalleryAction::SendTo(info.paths.clone(), true));
+                ui.close();
             }
 
             ui.separator();
 
-            if ui.button(with_count("Delete")).clicked() {
-                *action = Some(GalleryAction::Delete(info.files.clone(), true));
+            if ui.add(egui::Button::new(with_all("Delete")).shortcut_text("Shift+Del")).clicked() {
+                *action = Some(GalleryAction::Delete(info.paths.clone(), true));
                 ui.close();
             }
 
-            if ui.button(with_count("Move to Trash")).clicked() {
-                *action = Some(GalleryAction::Delete(info.files.clone(), false));
+            if ui.add(egui::Button::new(with_all("Move to Trash")).shortcut_text("Del")).clicked() {
+                *action = Some(GalleryAction::Delete(info.paths.clone(), false));
                 ui.close();
             }
-        });
+        }
+    });
+
+    if ui.add(egui::Button::new("New folder").shortcut_text("Ctrl+Shift+N")).clicked() {
+        *action = Some(GalleryAction::NewFolder);
+        ui.close();
     }
 
     if !info.paths.is_empty() {
@@ -366,8 +432,44 @@ fn gallery_menu(ui: &mut egui::Ui, info: &MenuInfo, action: &mut Option<GalleryA
     }
 }
 
-/// Select the file in Explorer (Windows) or open its folder (elsewhere).
+/// The right-click menu of empty space in the folder view.
+fn background_menu(ui: &mut egui::Ui, action: &mut Option<GalleryAction>) {
+    if ui
+        .add_enabled(crate::gallery_ops::clipboard_has_files(), egui::Button::new("Paste").shortcut_text("Ctrl+V"))
+        .clicked()
+    {
+        *action = Some(GalleryAction::Paste);
+        ui.close();
+    }
+
+    if ui.add(egui::Button::new("New folder").shortcut_text("Ctrl+Shift+N")).clicked() {
+        *action = Some(GalleryAction::NewFolder);
+        ui.close();
+    }
+
+    ui.separator();
+
+    if ui.add(egui::Button::new("Refresh").shortcut_text("F5")).clicked() {
+        *action = Some(GalleryAction::Relist);
+        ui.close();
+    }
+}
+
+/// Select the file in Yile when it is installed (it highlights the file), otherwise in Explorer (Windows), or open
+/// its folder (elsewhere).
 fn reveal_in_file_manager(path: &Path) {
+    #[cfg(windows)]
+    {
+        let yile = std::env::var_os("ProgramFiles")
+            .map(|dir| PathBuf::from(dir).join("Yile").join("yile.exe"))
+            .filter(|exe| exe.is_file());
+        if let Some(yile) = yile {
+            if std::process::Command::new(yile).arg("--tab").arg(path).spawn().is_ok() {
+                return;
+            }
+        }
+    }
+
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1024,7 +1126,11 @@ impl Yuva {
 
             for attempt in 0..attempts {
                 result = if permanent {
-                    fs::remove_file(&path).map_err(|error| error.to_string())
+                    if path.is_dir() {
+                        fs::remove_dir_all(&path).map_err(|error| error.to_string())
+                    } else {
+                        fs::remove_file(&path).map_err(|error| error.to_string())
+                    }
                 } else if use_yile_trash {
                     crate::yile_link::trash_file(&path)
                 } else {
@@ -1196,7 +1302,169 @@ impl Yuva {
                 self.open_properties_path(path);
                 ctx.request_repaint();
             }
+            GalleryAction::NewFolder => {
+                let Some(dir) = self.gallery.as_ref().map(|gallery| gallery.dir.clone()) else {
+                    return;
+                };
+                match crate::gallery_ops::create_new_folder(&dir) {
+                    Ok(path) => {
+                        tracing::info!(path = %path.display(), "Created folder");
+                        self.relist_gallery_select(Some(path.clone()));
+                        if let Some(gallery) = self.gallery.as_mut() {
+                            gallery.scroll_request = Some(ScrollRequest::Visible);
+                        }
+                        // Straight into naming it, like Explorer.
+                        self.open_rename_path(path);
+                    }
+                    Err(error) => {
+                        tracing::error!(dir = %dir.display(), error = %error, "Could not create folder");
+                        self.set_notice("Could not create a folder here", NOTICE_ERROR);
+                    }
+                }
+                ctx.request_repaint();
+            }
+            GalleryAction::Clipboard(paths, cut) => {
+                if paths.is_empty() {
+                    return;
+                }
+                match crate::gallery_ops::clipboard_set(&paths, cut) {
+                    Ok(()) => {
+                        let what = if paths.len() == 1 { "1 item".to_owned() } else { format!("{} items", paths.len()) };
+                        self.set_notice(format!("{} {what}", if cut { "Cut" } else { "Copied" }), NOTICE_SHORT);
+                    }
+                    Err(error) => {
+                        tracing::error!(error = %error, "Clipboard failed");
+                        self.set_notice(error, NOTICE_ERROR);
+                    }
+                }
+                ctx.request_repaint();
+            }
+            GalleryAction::Paste => {
+                let Some(dir) = self.gallery.as_ref().map(|gallery| gallery.dir.clone()) else {
+                    return;
+                };
+                match crate::gallery_ops::clipboard_get() {
+                    Some((paths, cut)) => self.start_transfer(ctx, paths, dir, cut, cut),
+                    None => {
+                        self.set_notice("Nothing to paste", NOTICE_SHORT);
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            GalleryAction::SendTo(paths, moving) => {
+                if paths.is_empty() || self.transfer_pick.is_some() {
+                    return;
+                }
+                let start = self.gallery.as_ref().map(|gallery| gallery.dir.clone());
+                let (tx, rx) = mpsc::channel();
+                let thread_ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new().set_title(if moving { "Move to folder" } else { "Copy to folder" });
+                    if let Some(start) = start {
+                        dialog = dialog.set_directory(start);
+                    }
+                    let _ = tx.send(dialog.pick_folder());
+                    thread_ctx.request_repaint();
+                });
+                self.transfer_pick = Some((paths, moving, rx));
+            }
+            GalleryAction::Duplicate(paths) => {
+                let Some(dir) = self.gallery.as_ref().map(|gallery| gallery.dir.clone()) else {
+                    return;
+                };
+                self.start_transfer(ctx, paths, dir, false, false);
+            }
         }
+    }
+
+    /// Copy or move files in the background (see gallery_ops.rs). `from_clipboard`: a cut-and-paste, which empties
+    /// the clipboard once the files have moved.
+    pub(crate) fn start_transfer(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, dest: PathBuf, moving: bool, from_clipboard: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        if self.transfer.is_some() {
+            self.set_notice("Still busy with the last copy", NOTICE_SHORT);
+            ctx.request_repaint();
+            return;
+        }
+
+        // A playing video holds its file open, which would block moving it.
+        if moving {
+            if let Some(gallery) = self.gallery.as_mut() {
+                if gallery.resume.as_ref().is_some_and(|resume| paths.contains(&resume.path)) {
+                    gallery.resume = None;
+                }
+            }
+        }
+
+        let count = paths.len();
+        self.transfer_cut = from_clipboard && moving;
+        self.transfer = Some(crate::gallery_ops::start_transfer(ctx, paths, dest, moving));
+        self.set_notice(format!("{} {count} item{}…", if moving { "Moving" } else { "Copying" }, if count == 1 { "" } else { "s" }), NOTICE_SHORT);
+        ctx.request_repaint();
+    }
+
+    /// The folder picked for "Copy / Move to folder…", and finished copies.
+    pub(crate) fn poll_transfer(&mut self, ctx: &egui::Context) {
+        if let Some((_, _, rx)) = self.transfer_pick.as_ref() {
+            match rx.try_recv() {
+                Ok(picked) => {
+                    if let Some((paths, moving, _)) = self.transfer_pick.take() {
+                        if let Some(dest) = picked {
+                            self.start_transfer(ctx, paths, dest, moving, false);
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.transfer_pick = None,
+            }
+        }
+
+        let Some(task) = self.transfer.as_ref() else {
+            return;
+        };
+        let done = match task.rx.try_recv() {
+            Ok(done) => done,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.transfer = None;
+                return;
+            }
+        };
+        let dest = task.dest.clone();
+        self.transfer = None;
+
+        if std::mem::take(&mut self.transfer_cut) && done.moved && done.failed == 0 {
+            crate::gallery_ops::clipboard_clear_cut();
+        }
+
+        let showing_dest = self.gallery.as_ref().is_some_and(|gallery| gallery.dir == dest);
+        if showing_dest {
+            // Select what arrived.
+            self.relist_gallery();
+            if let Some(gallery) = self.gallery.as_mut() {
+                if !done.created.is_empty() {
+                    gallery.selection = done.created.iter().cloned().collect();
+                    gallery.selected = gallery.entries.iter().position(|entry| done.created.contains(&entry.path)).or(gallery.selected);
+                    gallery.anchor = gallery.selected;
+                    gallery.scroll_request = Some(ScrollRequest::Visible);
+                }
+            }
+        } else {
+            self.relist_gallery();
+        }
+        self.refresh_files(ctx, false);
+
+        let n = done.created.len();
+        let verb = if done.moved { "Moved" } else { "Copied" };
+        if done.failed > 0 {
+            let reason = done.first_error.unwrap_or_default();
+            self.set_notice(format!("{verb} {n}, {} failed: {reason}", done.failed), NOTICE_ERROR);
+        } else if n > 0 {
+            self.set_notice(format!("{verb} {n} item{}", if n == 1 { "" } else { "s" }), NOTICE_SHORT);
+        }
+        ctx.request_repaint();
     }
 
     /// Keys while the folder view is open.
@@ -1249,6 +1517,25 @@ impl Yuva {
                     i.consume_key(Modifiers::NONE, Key::S),
                 )
             });
+
+        // Clipboard and New folder (not while typing in the path bar).
+        let typing = ctx.egui_wants_keyboard_input();
+        let new_folder = !typing && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::N));
+        let (copy_event, cut_event, paste_event) = if typing {
+            (false, false, false)
+        } else {
+            ctx.input(|i| {
+                let plain_cut = i.modifiers.command && !i.modifiers.shift;
+                (
+                    i.events.iter().any(|event| matches!(event, egui::Event::Copy)),
+                    plain_cut && i.events.iter().any(|event| matches!(event, egui::Event::Cut)),
+                    i.events.iter().any(|event| matches!(event, egui::Event::Paste(_))),
+                )
+            })
+        };
+        // Ctrl+V with files on the clipboard sends egui nothing: ask the keyboard.
+        let paste_keys = crate::gallery_ops::paste_key_pressed(&mut self.paste_key_was_down);
+        let paste = !typing && (paste_event || paste_keys);
 
         let (controls, refresh, delete, insert, rename) = ctx.input_mut(|i| {
             (
@@ -1327,29 +1614,45 @@ impl Yuva {
             }
 
             let files = gallery.selected_files();
+            let paths = gallery.selected_paths();
             let single_file = if gallery.selection.len() == 1 && files.len() == 1 {
                 files.first().cloned()
             } else {
                 None
             };
+            let single_path = if paths.len() == 1 { paths.first().cloned() } else { None };
 
-            if !files.is_empty() {
+            if !paths.is_empty() {
                 if shift_delete || cut_delete {
-                    action = Some(GalleryAction::Delete(files.clone(), true));
+                    action = Some(GalleryAction::Delete(paths.clone(), true));
                 } else if delete {
-                    action = Some(GalleryAction::Delete(files.clone(), false));
-                } else if insert {
-                    action = Some(GalleryAction::Favorite(files.clone()));
+                    action = Some(GalleryAction::Delete(paths.clone(), false));
+                } else if copy_event {
+                    action = Some(GalleryAction::Clipboard(paths.clone(), false));
+                } else if cut_event {
+                    action = Some(GalleryAction::Clipboard(paths.clone(), true));
                 }
             }
 
-            if let Some(path) = single_file {
-                if rename {
-                    action = Some(GalleryAction::Rename(path.clone()));
-                } else if alt_enter {
+            if !files.is_empty() && insert {
+                action = Some(GalleryAction::Favorite(files.clone()));
+            }
+
+            if rename {
+                if let Some(path) = single_path {
+                    action = Some(GalleryAction::Rename(path));
+                }
+            } else if alt_enter {
+                if let Some(path) = single_file {
                     action = Some(GalleryAction::Properties(path));
                 }
             }
+        }
+
+        if new_folder {
+            action = Some(GalleryAction::NewFolder);
+        } else if paste {
+            action = Some(GalleryAction::Paste);
         }
 
         if close {
@@ -1378,6 +1681,8 @@ impl Yuva {
         paths: Vec<PathBuf>,
     ) {
         tracing::debug!(count = paths.len(), mode = ?mode, "Starting native file drag from gallery");
+        let window_focused = ctx.input(|i| i.focused);
+        let drag_began = Instant::now();
 
         let drop_result = Arc::new(Mutex::new(None));
         let callback_result = Arc::clone(&drop_result);
@@ -1397,6 +1702,13 @@ impl Yuva {
                 mode,
                 ..Default::default()
             },
+        );
+
+        tracing::debug!(
+            window_focused,
+            drag_duration_ms = drag_began.elapsed().as_millis() as u64,
+            ok = result.is_ok(),
+            "Gallery drag loop returned"
         );
 
         // The native drag loop ate the button release; tell egui about it.
@@ -1642,6 +1954,11 @@ impl Yuva {
 
             area = area.vertical_scroll_offset(target);
         }
+
+        // Empty space: its own right-click menu (the rows, added after, sit on top of it).
+        let list_rect = ui.available_rect_before_wrap();
+        let background = ui.interact(list_rect, ui.id().with("gallery-background"), egui::Sense::click());
+        background.context_menu(|ui| background_menu(ui, &mut action));
 
         let menu = menu_info(&gallery);
         let modifiers = ctx.input(|i| i.modifiers);

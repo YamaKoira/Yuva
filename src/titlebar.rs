@@ -127,15 +127,17 @@ impl Yuva {
 
         // Shown? Auto-hide: once the pointer touches the top edge, until it leaves the bar.
         let shown = if layout.auto_hide {
+            let on_pill = |p: Pos2| self.titlebar.pill_rect.is_some_and(|pill| pill.contains(p));
             let (pointer, pressed_elsewhere) = ctx.input(|i| {
                 let pointer = i.pointer.hover_pos();
-                // Panning or dragging the picture out shouldn't bring the bar in.
+                // Panning or dragging the picture out shouldn't bring the bar in. A press on the
+                // counter pill (its pin) isn't "elsewhere": hiding the bar then slid the pill up
+                // from under the pointer mid-click.
                 let pressed_elsewhere = i.pointer.any_down()
-                    && i.pointer.press_origin().is_some_and(|origin| !bar.contains(origin));
+                    && i.pointer.press_origin().is_some_and(|origin| !bar.contains(origin) && !on_pill(origin));
                 (pointer, pressed_elsewhere)
             });
 
-            let on_pill = |p: Pos2| self.titlebar.pill_rect.is_some_and(|pill| pill.contains(p));
             // On the way from the bar down to the pill's pin, the bar stays: the area from
             // the bar's left end to a little past the pill, down to just under it.
             let near_pill = |p: Pos2| {
@@ -161,9 +163,9 @@ impl Yuva {
 
             self.titlebar.revealed = match pointer {
                 _ if cropping => false,
-                Some(_) if pressed_elsewhere => false,
                 // On the pill: keep things as they are (so its pin can be clicked).
                 Some(p) if on_pill(p) => self.titlebar.revealed,
+                Some(_) if pressed_elsewhere => false,
                 // Inside the window only: during a drag the pointer can be reported above it.
                 Some(p) if p.y >= full.min.y && p.y < full.min.y + TRIGGER_HEIGHT && full.x_range().contains(p.x) => true,
                 Some(p) if self.titlebar.revealed => bar.contains(p) || near_pill(p) || heading_to_pill(p),

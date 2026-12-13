@@ -238,8 +238,9 @@ impl Yuva {
         }
     }
 
-    /// Play / pause, seek bar, time and volume, shown while hovering the
-    /// bottom of the window.
+    /// Play / pause, seek bar, time and volume in a strip along the whole bottom
+    /// edge, shown while hovering the bottom of the window. While it shows, the
+    /// strip takes every click, so a near miss never pans or drags the video.
     pub(crate) fn show_video_controls(&mut self, ui: &egui::Ui, rect: Rect, pointer: Option<Pos2>) {
         if !self.video_active {
             return;
@@ -280,17 +281,16 @@ impl Yuva {
         let highlight = egui::Color32::from_white_alpha(30);
         let id = ui.id().with("video-controls");
 
-        let bar = Rect::from_min_size(
-            Pos2::new(rect.left() + 16.0, rect.bottom() - 56.0),
-            Vec2::new((rect.width() - 32.0).max(0.0), 40.0),
-        );
-        painter.rect_filled(bar, 8.0, egui::Color32::from_black_alpha(170));
+        let bar = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 40.0), rect.right_bottom());
+        painter.rect_filled(bar, 0.0, egui::Color32::from_black_alpha(170));
+        // Registered after the picture, so it sits on top of it: clicks between the controls stop here.
+        let _strip = ui.interact(bar, id.with("strip"), egui::Sense::click_and_drag());
 
         let mut actions: Vec<VideoAction> = Vec::new();
         let mut scrubbing = false;
 
         // Play / pause.
-        let play = Rect::from_min_size(bar.min + Vec2::new(4.0, 4.0), Vec2::splat(32.0));
+        let play = Rect::from_min_size(bar.min + Vec2::new(8.0, 4.0), Vec2::splat(32.0));
         let play_response = ui.interact(play, id.with("play"), egui::Sense::click());
 
         if play_response.hovered() {
@@ -338,12 +338,12 @@ impl Yuva {
 
         // Volume slider and mute button on the right.
         let volume_rect = Rect::from_min_size(
-            Pos2::new(bar.right() - 100.0, bar.center().y - 8.0),
+            Pos2::new(bar.right() - 104.0, bar.center().y - 8.0),
             Vec2::new(88.0, 16.0),
         );
         let mute_rect = Rect::from_min_size(
-            Pos2::new(volume_rect.left() - 60.0, bar.min.y + 4.0),
-            Vec2::new(52.0, 32.0),
+            Pos2::new(volume_rect.left() - 42.0, bar.min.y + 4.0),
+            Vec2::new(32.0, 32.0),
         );
 
         let mute_response = ui.interact(mute_rect, id.with("mute"), egui::Sense::click());
@@ -352,13 +352,8 @@ impl Yuva {
             painter.rect_filled(mute_rect, 6.0, highlight);
         }
 
-        painter.text(
-            mute_rect.center(),
-            Align2::CENTER_CENTER,
-            if muted { "Muted" } else { "Mute" },
-            FontId::proportional(14.0),
-            if muted { egui::Color32::LIGHT_RED } else { white },
-        );
+        paint_speaker(painter, mute_rect.center(), muted, volume, white);
+        let mute_response = mute_response.on_hover_text(if muted { "Unmute (M)" } else { "Mute (M)" });
 
         if mute_response.clicked() {
             actions.push(VideoAction::ToggleMute);
@@ -530,6 +525,46 @@ impl Yuva {
     }
 
     // ----- rotating ---------------------------------------------------------
+
+}
+
+/// A speaker: with sound waves by volume, or a red cross when muted.
+fn paint_speaker(painter: &egui::Painter, center: Pos2, muted: bool, volume: f64, color: egui::Color32) {
+    let c = center + Vec2::new(-4.0, 0.0);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x - 6.0, c.y - 3.5),
+            Pos2::new(c.x - 2.0, c.y - 3.5),
+            Pos2::new(c.x + 3.0, c.y - 8.0),
+            Pos2::new(c.x + 3.0, c.y + 8.0),
+            Pos2::new(c.x - 2.0, c.y + 3.5),
+            Pos2::new(c.x - 6.0, c.y + 3.5),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+
+    if muted {
+        let red = egui::Color32::from_rgb(255, 110, 110);
+        let x = Pos2::new(c.x + 10.0, c.y);
+        let stroke = egui::Stroke::new(2.0, red);
+        painter.line_segment([x + Vec2::new(-4.0, -4.0), x + Vec2::new(4.0, 4.0)], stroke);
+        painter.line_segment([x + Vec2::new(-4.0, 4.0), x + Vec2::new(4.0, -4.0)], stroke);
+        return;
+    }
+
+    let stroke = egui::Stroke::new(1.8, color);
+    let waves = if volume <= 0.0 { 0 } else if volume < 50.0 { 1 } else { 2 };
+    for wave in 0..waves {
+        let radius = 6.0 + wave as f32 * 4.5;
+        let points: Vec<Pos2> = (0..=8)
+            .map(|step| {
+                let angle = -0.8 + 1.6 * step as f32 / 8.0;
+                Pos2::new(c.x + 3.0 + radius * angle.cos(), c.y + radius * angle.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, stroke));
+    }
 }
 
 /// The picture for a sound file without a cover: two notes on dark grey.
