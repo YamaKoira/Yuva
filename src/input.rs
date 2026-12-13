@@ -3,6 +3,18 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Do two paths name the same file? (Case and `\\?\` forms may differ.)
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 impl Yuva {
     pub(crate) fn handle_input(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
@@ -75,8 +87,18 @@ impl Yuva {
                 .as_ref()
                 .is_some_and(|gallery| path.parent() == Some(gallery.dir.as_path()));
 
+            // Dragged out and brought back (a cancelled drag dropped onto Yuva
+            // itself): it's already on screen, so let it carry on playing.
+            let already_shown = self.gallery.is_none()
+                && self
+                    .files
+                    .get(self.current_file)
+                    .is_some_and(|shown| same_file(shown, &path));
+
             if from_shown_folder {
                 tracing::debug!(path = %path.display(), "Ignored drop from the folder being shown");
+            } else if already_shown {
+                tracing::debug!(path = %path.display(), "Ignored drop of the file already shown");
             } else if supported_image(&path) {
                 tracing::info!(path = %path.display(), "Image dropped onto window");
                 self.open_path(ctx, &path);
