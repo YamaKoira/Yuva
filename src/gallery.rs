@@ -465,7 +465,7 @@ pub(crate) fn list_gallery(dir: &Path) -> Vec<GalleryEntry> {
         }
     }
 
-    folders.sort_by_cached_key(|entry| (entry.name.to_lowercase(), entry.name.clone()));
+    folders.sort_by_cached_key(|entry| FileKey::name(&entry.name));
     files.sort_by_cached_key(|entry| file_sort_key(&entry.path));
 
     let mut entries = Vec::with_capacity(folders.len() + files.len() + 1);

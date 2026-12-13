@@ -61,9 +61,105 @@ fn media_rank(path: &Path) -> u8 {
     }
 }
 
-/// Sort key for a file: (media type rank, extension, lowercase name, name).
-/// The rank is only used by "Media type" and the extension only by "File type".
-pub(crate) fn file_sort_key(path: &Path) -> (u8, String, String, String) {
+/// Natural ordering, the same as Yile's (model/sort.rs), so a folder lists in
+/// the same order in both and Yuva's "36 / 8374" matches what Yile showed:
+/// "file2" < "file10", and punctuation like "[!]" or "_old" goes first, then
+/// numbers, then letters. Callers pass lower-cased names.
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    fn char_class(c: char) -> u8 {
+        if c.is_ascii_digit() {
+            1
+        } else if c.is_alphabetic() {
+            2
+        } else {
+            0
+        }
+    }
+
+    fn take_digits(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+        let mut digits = String::new();
+        while let Some(&c) = it.peek() {
+            if !c.is_ascii_digit() {
+                break;
+            }
+            digits.push(c);
+            it.next();
+        }
+        digits
+    }
+
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+
+    loop {
+        match (ai.peek().copied(), bi.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let na = take_digits(&mut ai);
+                let nb = take_digits(&mut bi);
+                let ta = na.trim_start_matches('0');
+                let tb = nb.trim_start_matches('0');
+
+                let order = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if order != Ordering::Equal {
+                    return order;
+                }
+
+                let order = na.len().cmp(&nb.len());
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(x), Some(y)) => {
+                if x != y {
+                    return char_class(x).cmp(&char_class(y)).then(x.cmp(&y));
+                }
+                ai.next();
+                bi.next();
+            }
+        }
+    }
+}
+
+/// Sort key for a file: media type rank, extension, then the name in natural
+/// order (as Yile), with the exact name breaking ties. The rank is only used by
+/// "Media type" and the extension only by "File type".
+#[derive(PartialEq, Eq)]
+pub(crate) struct FileKey {
+    rank: u8,
+    kind: String,
+    lower: String,
+    name: String,
+}
+
+impl FileKey {
+    /// By name only (folders, and Music mode's lists).
+    pub(crate) fn name(name: &str) -> Self {
+        Self { rank: 0, kind: String::new(), lower: name.to_lowercase(), name: name.to_owned() }
+    }
+}
+
+impl Ord for FileKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank
+            .cmp(&other.rank)
+            .then_with(|| self.kind.cmp(&other.kind))
+            .then_with(|| natural_cmp(&self.lower, &other.lower))
+            .then_with(|| self.name.cmp(&other.name))
+    }
+}
+
+impl PartialOrd for FileKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub(crate) fn file_sort_key(path: &Path) -> FileKey {
     let name = path
         .file_name()
         .unwrap_or_default()
@@ -80,7 +176,7 @@ pub(crate) fn file_sort_key(path: &Path) -> (u8, String, String, String) {
         String::new()
     };
 
-    (rank, kind, name.to_lowercase(), name)
+    FileKey { rank, kind, lower: name.to_lowercase(), name }
 }
 
 pub(crate) fn sort_files(files: &mut [PathBuf]) {
@@ -94,12 +190,9 @@ pub(crate) fn sort_files(files: &mut [PathBuf]) {
     }
 }
 
-/// Folders are always ordered by name, whatever "Sort by" says.
+/// Folders are always ordered by name (natural order, as Yile), whatever "Sort by" says.
 pub(crate) fn sort_by_name(paths: &mut [PathBuf]) {
-    paths.sort_by_cached_key(|path| {
-        let name = file_name(path);
-        (name.to_lowercase(), name)
-    });
+    paths.sort_by_cached_key(|path| FileKey::name(&file_name(path)));
 }
 
 /// `canonicalize()` returns `\\?\C:\...` paths on Windows, which several drop
@@ -225,4 +318,24 @@ pub(crate) fn first_image_in(directory: &Path) -> Option<PathBuf> {
 
     sort_files(&mut files);
     files.into_iter().next()
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn natural_numbers_like_yile() {
+        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp("a10b", "a9b"), Ordering::Greater);
+        assert_eq!(natural_cmp("img001", "img01"), Ordering::Greater);
+    }
+
+    #[test]
+    fn symbols_first_like_yile() {
+        let mut names = vec!["4chan", "affinity", "[!]", "_misc", "(new)", "Zeta"];
+        names.sort_by_cached_key(|name| FileKey::name(name));
+        assert_eq!(names, ["(new)", "[!]", "_misc", "4chan", "affinity", "Zeta"]);
+    }
 }
