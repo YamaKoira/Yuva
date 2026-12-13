@@ -67,32 +67,63 @@ pub(crate) fn window_icon() -> Option<egui::IconData> {
     })
 }
 
-pub(crate) fn measure_pill(painter: &egui::Painter, top_left: Pos2, text: &str) -> Rect {
-    let galley = painter.layout_no_wrap(
-        text.to_owned(),
-        FontId::proportional(16.0),
-        egui::Color32::WHITE,
-    );
-
-    Rect::from_min_size(top_left, galley.size() + Vec2::new(24.0, 14.0))
+/// A status message in the style of the image counter and the seek strip: dark glass, flush with the window's left
+/// edge, only the right-hand corners round. Long text (a long file name) wraps onto a second line and is cut with
+/// "…" only after that, so the message never runs off the window.
+pub(crate) fn paint_status(painter: &egui::Painter, left: f32, top: f32, max_width: f32, text: &str) -> Rect {
+    paint_status_at(painter, left, top, false, max_width, text)
 }
 
-pub(crate) fn paint_pill(painter: &egui::Painter, top_left: Pos2, text: &str, fill: egui::Color32) -> Rect {
-    let galley = painter.layout_no_wrap(
-        text.to_owned(),
-        FontId::proportional(16.0),
-        egui::Color32::WHITE,
-    );
+/// `paint_status` with its bottom edge at `y` (the folder view shows messages in its bottom-left corner).
+pub(crate) fn paint_status_above(painter: &egui::Painter, left: f32, bottom: f32, max_width: f32, text: &str) -> Rect {
+    paint_status_at(painter, left, bottom, true, max_width, text)
+}
 
-    let rect = Rect::from_min_size(top_left, galley.size() + Vec2::new(24.0, 14.0));
-
-    painter.rect_filled(rect, 5.0, fill);
-    painter.galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        egui::Color32::WHITE,
-    );
-
+fn paint_status_at(painter: &egui::Painter, left: f32, y: f32, above: bool, max_width: f32, text: &str) -> Rect {
+    let text_width = (max_width - 28.0).max(80.0);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(15.0), egui::Color32::WHITE, text_width);
+    job.wrap = egui::text::TextWrapping { max_width: text_width, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+    let galley = painter.layout_job(job);
+    let height = (galley.size().y + 14.0).max(32.0);
+    let top = if above { y - height } else { y };
+    let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(galley.size().x + 28.0, height));
+    let corners = egui::CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 };
+    painter.rect_filled(rect, corners, egui::Color32::from_black_alpha(150));
+    painter.galley(Pos2::new(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, egui::Color32::WHITE);
     rect
 }
+
+/// The folder view's toolbar buttons (Up, Refresh, Details / List / Icons, Image): one height and one look, the
+/// same height as the path bar.
+pub(crate) const TOOL_HEIGHT: f32 = 30.0;
+
+pub(crate) fn tool_button_size(painter: &egui::Painter, text: &str) -> Vec2 {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(15.0), egui::Color32::WHITE);
+    Vec2::new((galley.size().x + 24.0).max(TOOL_HEIGHT), TOOL_HEIGHT)
+}
+
+/// Paint a toolbar button in `rect`. `selected`: the active view; `enabled` false: greyed out.
+pub(crate) fn paint_tool_button(ui: &egui::Ui, rect: Rect, text: &str, response: &egui::Response, selected: bool, enabled: bool) {
+    let painter = ui.painter();
+    let fill = if selected {
+        egui::Color32::from_rgb(38, 79, 120)
+    } else if enabled && (response.hovered() || response.has_focus()) {
+        egui::Color32::from_gray(70)
+    } else {
+        egui::Color32::from_gray(48)
+    };
+    painter.rect_filled(rect, 5.0, fill);
+    let color = if enabled { egui::Color32::WHITE } else { egui::Color32::from_gray(120) };
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), color);
+}
+
+/// A toolbar button placed by the layout.
+pub(crate) fn tool_button(ui: &mut egui::Ui, text: &str, selected: bool, enabled: bool) -> egui::Response {
+    let size = tool_button_size(ui.painter(), text);
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    paint_tool_button(ui, rect, text, &response, selected, enabled);
+    response
+}
+
 

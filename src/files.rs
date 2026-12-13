@@ -50,15 +50,89 @@ pub(crate) fn sort_mode_is(sort: SortBy) -> bool {
 }
 
 /// Media type rank, the same order as Yile's "Media type" grouping:
-/// images, videos, sound files (folders come first on their own).
+/// images, animated images (GIF / APNG / animated WebP), videos, sound files
+/// (folders come first on their own).
 fn media_rank(path: &Path) -> u8 {
     if video::is_audio_path(path) {
-        2
+        3
     } else if video::is_video_path(path) {
+        2
+    } else if is_animated(path) {
         1
     } else {
         0
     }
+}
+
+/// Is this GIF / PNG / WebP animated? Reads the start of the file once and
+/// remembers the answer (by size and date), so rescans of the folder are free.
+/// Same checks as Yile's, so both put the same files in the animated group.
+pub(crate) fn is_animated(path: &Path) -> bool {
+    use std::{collections::HashMap, io::Read, sync::Mutex, time::SystemTime};
+
+    type Known = HashMap<PathBuf, (u64, Option<SystemTime>, bool)>;
+    static KNOWN: std::sync::OnceLock<Mutex<Known>> = std::sync::OnceLock::new();
+
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "apng" => return true,
+        "gif" | "png" | "webp" => {}
+        _ => return false,
+    }
+
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let stamp = (meta.len(), meta.modified().ok());
+    let known = KNOWN.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((len, modified, animated)) = known.lock().ok().and_then(|known| known.get(path).copied()) {
+        if (len, modified) == stamp {
+            return animated;
+        }
+    }
+
+    let mut head = Vec::with_capacity(8192);
+    let animated = std::fs::File::open(path)
+        .and_then(|file| file.take(8192).read_to_end(&mut head))
+        .is_ok()
+        && animated_header(&head);
+
+    if let Ok(mut known) = known.lock() {
+        if known.len() > 200_000 {
+            known.clear();
+        }
+        known.insert(path.to_path_buf(), (stamp.0, stamp.1, animated));
+    }
+    animated
+}
+
+fn animated_header(head: &[u8]) -> bool {
+    let find = |needle: &[u8]| head.windows(needle.len()).any(|window| window == needle);
+
+    if head.starts_with(b"GIF8") {
+        // Animated GIFs carry a looping block before the first frame.
+        return find(b"NETSCAPE2.0") || find(b"ANIMEXTS1.0");
+    }
+
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // APNG: an acTL chunk before the first IDAT.
+        let mut at = 8usize;
+        while at + 8 <= head.len() {
+            let length = u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as usize;
+            match &head[at + 4..at + 8] {
+                b"acTL" => return true,
+                b"IDAT" => return false,
+                _ => at = at.saturating_add(12).saturating_add(length),
+            }
+        }
+        return false;
+    }
+
+    // WebP with the extended header: flag bit 1 = animation.
+    head.len() >= 21 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" && &head[12..16] == b"VP8X" && head[20] & 0x02 != 0
 }
 
 /// Natural ordering, the same as Yile's (model/sort.rs), so a folder lists in

@@ -671,7 +671,7 @@ fn paint_play_mark(painter: &egui::Painter, shown: Rect) {
     ));
 }
 
-const PATH_BAR_HEIGHT: f32 = 28.0;
+const PATH_BAR_HEIGHT: f32 = TOOL_HEIGHT;
 const CRUMB_SEPARATOR: f32 = 16.0;
 const CRUMB_MORE: f32 = 30.0;
 
@@ -724,6 +724,8 @@ fn path_bar(
     if let Some(text) = edit.as_mut() {
         let output = egui::TextEdit::singleline(text)
             .desired_width(width)
+            .min_size(Vec2::new(width, PATH_BAR_HEIGHT))
+            .vertical_align(egui::Align::Center)
             .margin(Vec2::new(8.0, 5.0))
             .show(ui);
 
@@ -1306,21 +1308,8 @@ impl Yuva {
                 let Some(dir) = self.gallery.as_ref().map(|gallery| gallery.dir.clone()) else {
                     return;
                 };
-                match crate::gallery_ops::create_new_folder(&dir) {
-                    Ok(path) => {
-                        tracing::info!(path = %path.display(), "Created folder");
-                        self.relist_gallery_select(Some(path.clone()));
-                        if let Some(gallery) = self.gallery.as_mut() {
-                            gallery.scroll_request = Some(ScrollRequest::Visible);
-                        }
-                        // Straight into naming it, like Explorer.
-                        self.open_rename_path(path);
-                    }
-                    Err(error) => {
-                        tracing::error!(dir = %dir.display(), error = %error, "Could not create folder");
-                        self.set_notice("Could not create a folder here", NOTICE_ERROR);
-                    }
-                }
+                // Name first, like Yile: nothing is made if it's cancelled.
+                self.open_new_folder(&dir);
                 ctx.request_repaint();
             }
             GalleryAction::Clipboard(paths, cut) => {
@@ -1774,7 +1763,7 @@ impl Yuva {
 
         // The Image button sits in the top-right corner, exactly where the
         // Gallery button is in the image view.
-        let image_size = measure_pill(ui.painter(), Pos2::ZERO, "Image").size();
+        let image_size = tool_button_size(ui.painter(), "Image");
         let image_rect = Rect::from_min_size(
             Pos2::new(rect.right() - 12.0 - image_size.x, rect.min.y + 12.0),
             image_size,
@@ -1794,8 +1783,7 @@ impl Yuva {
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .map(Path::to_path_buf);
 
-            if ui
-                .add_enabled(parent.is_some(), egui::Button::new("Up"))
+            if tool_button(ui, "Up", false, parent.is_some())
                 .on_hover_text("Up one folder (Backspace)")
                 .clicked()
             {
@@ -1804,7 +1792,7 @@ impl Yuva {
                 }
             }
 
-            if ui.button("Refresh").on_hover_text("Re-read the folder (F5)").clicked() {
+            if tool_button(ui, "Refresh", false, true).on_hover_text("Re-read the folder (F5)").clicked() {
                 action = Some(GalleryAction::Relist);
             }
 
@@ -1814,16 +1802,12 @@ impl Yuva {
                 (GalleryView::List, "List", "Small icons side by side"),
                 (GalleryView::Icons, "Icons", "Big icons and thumbnails (Ctrl + mouse wheel: size)"),
             ] {
-                if ui.selectable_label(self.settings.gallery_view == view, label).on_hover_text(tip).clicked()
+                if tool_button(ui, label, self.settings.gallery_view == view, true).on_hover_text(tip).clicked()
                     && self.settings.gallery_view != view
                 {
                     self.settings.gallery_view = view;
                     gallery.scroll_request = Some(ScrollRequest::Center);
                 }
-            }
-
-            if let Some(text) = &notice {
-                ui.colored_label(egui::Color32::from_rgb(240, 200, 120), text);
             }
 
             if let Some(bar_action) = path_bar(
@@ -1843,10 +1827,12 @@ impl Yuva {
         let image_response =
             ui.interact(image_rect, ui.id().with("image-button"), egui::Sense::click());
 
-        {
-            let painter = ui.painter().clone();
-            let fill = egui::Color32::from_gray(if image_response.hovered() { 100 } else { 64 });
-            paint_pill(&painter, image_rect.min, "Image", fill);
+        paint_tool_button(ui, image_rect, "Image", &image_response, false, true);
+
+        // Messages ("Copied 3 items", "Folder not found"...) in the bottom-left corner, over the list.
+        if let Some(text) = &notice {
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("gallery-notice")));
+            paint_status_above(&painter, rect.left(), rect.bottom() - 12.0, (rect.width() * 0.75).min(900.0), text);
         }
 
         if image_response.clicked() {

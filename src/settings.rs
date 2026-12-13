@@ -20,7 +20,7 @@ pub(crate) enum SortBy {
     #[default]
     Filename,
     FileType,
-    /// Images, then videos, then sound files (as Yile's "Media type"), each by name.
+    /// Images, then animated images, then videos, then sound files (as Yile's "Media type"), each by name.
     MediaType,
 }
 

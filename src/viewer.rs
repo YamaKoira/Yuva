@@ -636,7 +636,7 @@ impl Yuva {
         // Top-left corner, from the top: the image counter, then status messages,
         // then the conversion progress. While Yuva's titlebar shows over the
         // picture, they slide down below it.
-        let next_x = rect.min.x + 12.0;
+        let next_x = rect.min.x;
         let top = rect.min.y + self.titlebar.overlay_offset();
         let mut below_y = top + 12.0;
 
@@ -645,13 +645,8 @@ impl Yuva {
         }
 
         if let Some(text) = label {
-            let pill = paint_pill(
-                painter,
-                Pos2::new(next_x, below_y),
-                &text,
-                egui::Color32::from_gray(64),
-            );
-            below_y = pill.bottom() + 8.0;
+            let status = paint_status(painter, next_x, below_y, (rect.width() * 0.75).min(900.0), &text);
+            below_y = status.bottom() + 6.0;
         }
 
         // Progress panel for long conversions, under the status message.
@@ -664,15 +659,19 @@ impl Yuva {
 
                 let panel = Rect::from_min_size(
                     Pos2::new(next_x, below_y),
-                    Vec2::new(230.0, 26.0),
+                    Vec2::new(244.0, 32.0),
                 );
-                painter.rect_filled(panel, 5.0, egui::Color32::from_gray(64));
+                painter.rect_filled(
+                    panel,
+                    egui::CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 },
+                    egui::Color32::from_black_alpha(150),
+                );
 
                 let track = Rect::from_min_max(
-                    Pos2::new(panel.left() + 10.0, panel.center().y - 3.0),
+                    Pos2::new(panel.left() + 14.0, panel.center().y - 3.0),
                     Pos2::new(panel.right() - 56.0, panel.center().y + 3.0),
                 );
-                painter.rect_filled(track, 3.0, egui::Color32::from_gray(30));
+                painter.rect_filled(track, 3.0, egui::Color32::from_white_alpha(40));
 
                 let accent = egui::Color32::from_rgb(110, 160, 230);
 

@@ -175,13 +175,6 @@ fn is_inside(path: &Path, folder: &Path) -> bool {
     path == folder || path.starts_with(&(folder.trim_end_matches(['\\', '/']).to_owned() + std::path::MAIN_SEPARATOR_STR))
 }
 
-/// Make "New folder" (or "New folder (2)"…) in `dir`.
-pub(crate) fn create_new_folder(dir: &Path) -> io::Result<PathBuf> {
-    let path = unique_target(dir, "New folder", true);
-    fs::create_dir(&path)?;
-    Ok(path)
-}
-
 // ---------------------------------------------------------------------------
 // The clipboard
 // ---------------------------------------------------------------------------

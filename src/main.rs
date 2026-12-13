@@ -230,6 +230,9 @@ struct RenameState {
     extension: String,
     error: Option<String>,
     focused_once: bool,
+    /// Naming a new folder (`path` is only the suggested name): nothing exists until it's confirmed, so Esc /
+    /// Cancel leaves no folder behind.
+    create: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -223,6 +223,23 @@ impl Yuva {
         self.open_rename_path(path);
     }
 
+    /// "New folder": ask for the name first; the folder is made only on Create / Enter.
+    pub(crate) fn open_new_folder(&mut self, dir: &Path) {
+        let suggested = crate::gallery_ops::unique_target(dir, "New folder", true);
+        let stem = suggested
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "New folder".to_owned());
+        self.rename = Some(RenameState {
+            path: suggested,
+            stem,
+            extension: String::new(),
+            error: None,
+            focused_once: false,
+            create: true,
+        });
+    }
+
     pub(crate) fn open_rename_path(&mut self, path: PathBuf) {
         // A folder's whole name is edited (no extension split: "2024.12 trip" stays whole).
         if path.is_dir() {
@@ -236,6 +253,7 @@ impl Yuva {
                 extension: String::new(),
                 error: None,
                 focused_once: false,
+                create: false,
             });
             return;
         }
@@ -255,6 +273,7 @@ impl Yuva {
             extension,
             error: None,
             focused_once: false,
+            create: false,
         });
     }
 
@@ -284,6 +303,23 @@ impl Yuva {
 
         let parent = state.path.parent().ok_or("This file has no folder")?;
         let new_path = parent.join(&new_name);
+
+        if state.create {
+            if new_path.exists() {
+                return Err("Something with that name already exists".to_owned());
+            }
+            fs::create_dir(&new_path).map_err(|error| {
+                tracing::error!(path = %new_path.display(), error = %error, "Could not create folder");
+                format!("Could not create it: {error}")
+            })?;
+            tracing::info!(path = %new_path.display(), "Created folder");
+            self.relist_gallery_select(Some(new_path));
+            if let Some(gallery) = self.gallery.as_mut() {
+                gallery.scroll_request = Some(crate::gallery::ScrollRequest::Visible);
+            }
+            ctx.request_repaint();
+            return Ok(());
+        }
 
         if new_path == state.path {
             return Ok(());
@@ -384,10 +420,11 @@ impl Yuva {
         let mut decision: Option<bool> = None;
         let mut escape = false;
 
+        let creating = state.create;
         let closed = crate::dialog_window::show_detached(
             ctx,
             "yuva-rename",
-            "Rename",
+            if creating { "New folder" } else { "Rename" },
             Vec2::new(430.0, 120.0),
             false,
             |ui| {
@@ -431,7 +468,7 @@ impl Yuva {
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
-                    if ui.button("Rename").clicked() {
+                    if ui.button(if creating { "Create" } else { "Rename" }).clicked() {
                         decision = Some(true);
                     }
 
