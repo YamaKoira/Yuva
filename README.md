@@ -1,6 +1,6 @@
 # Yuva
 
-**An image viewer that is nothing but the image.**
+**An image viewer that is nothing but the image.** (But is also video and music player...)
 
 ![Yuva showing a picture: no toolbar, no status bar, no titlebar, only the picture](docs/screenshot.png)
 *Artwork in the screenshot: [yatheihei123 on ArtStation](https://yatheihei123.artstation.com/projects/1NQ6ZZ)*
