@@ -16,7 +16,7 @@ Everything else is there the moment you reach for it, and gone when you don't:
 
 Yuva is also file-first: the picture on screen is still a *file*. Drag it straight out into Explorer or another application, rename it, crop it, rotate it, send it to your favorites or the trash, and move through its folder (or the next folder) without opening anything else. Videos and music play in the same window.
 
-For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui) for its interface.
+For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui) for its interface. Made as personal replacement for honeyview. 
 
 ## Features
 
