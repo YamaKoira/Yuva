@@ -12,6 +12,21 @@ impl Yuva {
         self.request_favorite_paths(ctx, vec![source]);
     }
 
+    /// Whether the shown file is already in favorites; asked again only when the file changes.
+    pub(crate) fn current_is_favorite(&mut self) -> bool {
+        let Some(path) = self.files.get(self.current_file) else {
+            return false;
+        };
+        if let Some((known, yes)) = &self.favorite_known {
+            if known == path {
+                return *yes;
+            }
+        }
+        let yes = in_favorites(path, Path::new(self.settings.favorites_dir.trim()));
+        self.favorite_known = Some((path.clone(), yes));
+        yes
+    }
+
     pub(crate) fn request_favorite_paths(&mut self, ctx: &egui::Context, sources: Vec<PathBuf>) {
         if self.favorite_task.is_some() || sources.is_empty() {
             return;
@@ -73,6 +88,8 @@ impl Yuva {
         };
 
         self.favorite_task = None;
+        // Look again: the star turns yellow after a copy.
+        self.favorite_known = None;
 
         match outcome {
             Ok(FavoriteOutcome::Copied) => self.set_notice("Copied to favorites", NOTICE_SHORT),
@@ -867,7 +884,15 @@ impl Yuva {
             Ok(exe) => {
                 tracing::info!(path = %path.display(), "Starting another Yuva instance");
 
-                if let Err(error) = std::process::Command::new(exe).arg(path).spawn() {
+                let mut command = std::process::Command::new(exe);
+                command.arg(path);
+                // Tile-aware: snapped to one side (or maximised), the new one opens right on top of this one.
+                if self.settings.tile_spawn {
+                    if let Some(place) = tile::spawn_place(self.own_hwnd, false) {
+                        command.args(tile::to_args(place));
+                    }
+                }
+                if let Err(error) = command.spawn() {
                     tracing::error!(
                         path = %path.display(),
                         error = %error,

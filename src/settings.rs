@@ -153,6 +153,9 @@ pub(crate) struct Settings {
     pub(crate) counter_pinned: bool,
     /// Where the picture window opens: where it last was, or centred.
     pub(crate) window_start: WindowStart,
+    /// Tile-aware windows: "Open in new instance" from a window snapped to one side (or
+    /// maximised) opens the new one right on top of it.
+    pub(crate) tile_spawn: bool,
     /// Started without a file: the folder view opens here.
     pub(crate) start_folder: StartFolder,
     /// The fixed start folder (StartFolder::Fixed).
@@ -203,6 +206,7 @@ impl Default for Settings {
             counter_pill: true,
             counter_pinned: false,
             window_start: WindowStart::Remember,
+            tile_spawn: false,
             start_folder: StartFolder::Home,
             start_folder_path: String::new(),
             last_folder: String::new(),

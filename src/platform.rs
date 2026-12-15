@@ -97,3 +97,22 @@ pub(crate) fn ensure_c_numeric_locale() {
 #[cfg(not(unix))]
 pub(crate) fn ensure_c_numeric_locale() {}
 
+
+// ---------------------------------------------------------------------------
+// Our window handle
+// ---------------------------------------------------------------------------
+
+/// Yuva's own window (Windows HWND), or 0 where there is none.
+#[cfg(windows)]
+pub(crate) fn own_hwnd(frame: &eframe::Frame) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match frame.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        _ => 0,
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn own_hwnd(_frame: &eframe::Frame) -> isize {
+    0
+}

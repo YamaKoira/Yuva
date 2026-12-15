@@ -42,6 +42,40 @@ pub(crate) fn files_identical(a: &Path, b: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Whether `source` is already in the favorites folder: it lives there, or a file with
+/// its name (or its " (2)", " (3)"... name) and the same size is there. Cheap enough to
+/// ask on every image change: only file sizes are compared, never contents.
+pub(crate) fn in_favorites(source: &Path, favorites: &Path) -> bool {
+    let Some(name) = source.file_name() else {
+        return false;
+    };
+    if favorites.as_os_str().is_empty() || !favorites.is_dir() {
+        return false;
+    }
+    let source_dir = source.parent().and_then(|dir| dir.canonicalize().ok());
+    if source_dir.is_some() && source_dir == favorites.canonicalize().ok() {
+        return true;
+    }
+    let Ok(size) = fs::metadata(source).map(|m| m.len()) else {
+        return false;
+    };
+    let stem = Path::new(name).file_stem().unwrap_or(name).to_string_lossy().into_owned();
+    let extension = source.extension().map(|ext| ext.to_string_lossy().into_owned());
+    let mut target = favorites.join(name);
+    let mut counter = 2;
+    while let Ok(meta) = fs::metadata(&target) {
+        if meta.len() == size {
+            return true;
+        }
+        target = favorites.join(match &extension {
+            Some(extension) => format!("{stem} ({counter}).{extension}"),
+            None => format!("{stem} ({counter})"),
+        });
+        counter += 1;
+    }
+    false
+}
+
 /// Copies `source` into the favorites folder without ever overwriting: an
 /// identical file already there counts as done, a different file with the
 /// same name gets " (2)", " (3)", ... appended.

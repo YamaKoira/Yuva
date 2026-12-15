@@ -245,3 +245,27 @@ pub(crate) fn paint_gallery_icon(painter: &egui::Painter, rect: Rect, color: egu
         painter.rect_stroke(Rect::from_min_size(min, size), 1.5, egui::Stroke::new(1.4, color), egui::StrokeKind::Inside);
     }
 }
+
+/// Favorites: a five-pointed star, filled yellow when the file is already a favorite.
+pub(crate) fn paint_star_icon(painter: &egui::Painter, rect: Rect, color: egui::Color32, filled: bool) {
+    let center = rect.center() + Vec2::new(0.0, 0.5);
+    let outer = rect.width().min(rect.height()) / 2.0 + 1.5;
+    let inner = outer * 0.45;
+    let points: Vec<Pos2> = (0..10)
+        .map(|i| {
+            let r = if i % 2 == 0 { outer } else { inner };
+            let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+            center + Vec2::new(angle.cos(), angle.sin()) * r
+        })
+        .collect();
+    if filled {
+        let yellow = egui::Color32::from_rgb(245, 200, 60);
+        // Not convex, so fill it as five triangles around the middle.
+        for i in 0..10 {
+            painter.add(egui::Shape::convex_polygon(vec![center, points[i], points[(i + 1) % 10]], yellow, egui::Stroke::NONE));
+        }
+        painter.add(egui::Shape::closed_line(points, egui::Stroke::new(1.0, yellow)));
+    } else {
+        painter.add(egui::Shape::closed_line(points, egui::Stroke::new(1.4, color)));
+    }
+}

@@ -201,6 +201,8 @@ impl Yuva {
                             )
                             .on_hover_text("In the middle of the main screen, at the size it last had. Takes effect the next time Yuva starts.");
                         });
+                        ui.checkbox(&mut self.settings.tile_spawn, "Tile new instances")
+                            .on_hover_text("When Yuva is snapped to one side of the screen (or maximised), \"Open in new instance\" opens the new window right on top of it, the same size. Otherwise the setting above applies.");
 
                         ui.add_space(8.0);
                         ui.strong("Started without a file");

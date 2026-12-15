@@ -57,6 +57,7 @@ mod titlebar;
 mod overlays;
 mod dirwatch;
 mod gallery_ops;
+mod tile;
 
 use convert::*;
 use crop::*;
@@ -332,6 +333,12 @@ struct Yuva {
     wanted: Option<Wanted>,
     rotation: Option<RotationJob>,
     favorite_task: Option<FavoriteTask>,
+    /// Whether the shown file is already in favorites (for the star), per path.
+    favorite_known: Option<(PathBuf, bool)>,
+    /// Our window (Windows), once known; 0 before the first frame.
+    own_hwnd: isize,
+    /// `--tile ...`: where this window goes on its first frame (tile-aware spawning).
+    pending_tile: Option<tile::Place>,
     folder_pick: Option<(PickTarget, Receiver<Option<PathBuf>>)>,
 
     settings: Settings,
@@ -470,6 +477,9 @@ impl Yuva {
             wanted: None,
             rotation: None,
             favorite_task: None,
+            favorite_known: None,
+            own_hwnd: 0,
+            pending_tile: tile::from_args(),
             folder_pick: None,
             settings: loaded_settings.clone(),
             applied_smoothing: loaded_settings.smooth_downscaling,
@@ -559,6 +569,13 @@ impl Yuva {
 impl eframe::App for Yuva {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        if self.own_hwnd == 0 {
+            self.own_hwnd = own_hwnd(frame);
+            if let Some(place) = self.pending_tile.take().filter(|_| self.own_hwnd != 0) {
+                tile::apply(self.own_hwnd, place);
+            }
+        }
 
         // While a file is being dragged out, Windows owns the mouse, but keys and
         // the wheel still reach this window. Nothing may act on them (Esc, Delete,
@@ -951,8 +968,15 @@ fn main() -> eframe::Result {
     let mut music = false;
     let mut paths: Vec<PathBuf> = Vec::new();
 
+    let mut skip_next = false;
     for arg in std::env::args_os().skip(1) {
-        if arg == "--debug" {
+        if std::mem::take(&mut skip_next) {
+            continue;
+        }
+        if arg == "--tile" {
+            // Tile-aware spawning: the place comes next (read again by `tile::from_args`).
+            skip_next = true;
+        } else if arg == "--debug" {
             debug = true;
         } else if arg == "--no-vsync" {
             no_vsync = true;
@@ -1022,7 +1046,9 @@ fn main() -> eframe::Result {
         None
     };
 
+    let tiled = tile::from_args().is_some();
     let centered = music_window.is_none()
+        && !tiled
         && stored_settings().is_some_and(|settings| settings.window_start == WindowStart::Centered);
 
     let options = eframe::NativeOptions {

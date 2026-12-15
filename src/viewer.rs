@@ -267,6 +267,7 @@ impl Yuva {
 
         if !modal {
             let yut_enabled = self.settings.yut_enabled;
+            let is_favorite = self.current_is_favorite();
 
             response.context_menu(|ui| {
                 // Icon row on top (like Firefox's back / forward / reload).
@@ -280,6 +281,17 @@ impl Yuva {
 
                     if menu_icon_button(ui, "Gallery: folder view (G)", paint_gallery_icon) {
                         action = Some(MenuAction::Gallery);
+                        ui.close();
+                    }
+
+                    // The star: yellow when the file is already in favorites. Clicking it
+                    // then does nothing (it never takes a favorite away).
+                    let tip = if is_favorite { "Already in favorites" } else { "Copy to favorites (Insert)" };
+                    let star = move |painter: &egui::Painter, rect: Rect, color: egui::Color32| paint_star_icon(painter, rect, color, is_favorite);
+                    if menu_icon_button(ui, tip, star) {
+                        if !is_favorite {
+                            action = Some(MenuAction::Favorite);
+                        }
                         ui.close();
                     }
                 });
@@ -306,11 +318,6 @@ impl Yuva {
 
                 if ui.button("Open in new instance").clicked() {
                     action = Some(MenuAction::NewInstance);
-                    ui.close();
-                }
-
-                if ui.button("Copy to favorites (Insert)").clicked() {
-                    action = Some(MenuAction::Favorite);
                     ui.close();
                 }
 
