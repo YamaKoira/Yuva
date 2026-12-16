@@ -32,7 +32,7 @@ impl Yuva {
                 self.image_crop = None;
                 ctx.request_repaint();
             } else if self.editor.open {
-                // Escape closes the Editor window first.
+                // Escape closes the Editor first.
                 self.editor.open = false;
                 ctx.request_repaint();
             } else {

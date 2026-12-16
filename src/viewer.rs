@@ -167,7 +167,13 @@ impl Yuva {
             || self.settings_open
             || self.properties.is_some()
             || self.rename.is_some();
-        let rect = ui.max_rect();
+        // The whole viewer; the picture keeps above the edit panel when it's up.
+        let full = ui.max_rect();
+        let reserve = self.edit_panel_reserve(&ctx);
+        let rect = Rect::from_min_max(
+            full.min,
+            Pos2::new(full.max.x, (full.max.y - reserve).max(full.min.y + 1.0)),
+        );
 
         let Some((texture_id, image_size)) = self.display_texture() else {
             return;
@@ -178,7 +184,7 @@ impl Yuva {
 
         if !fit_scale.is_finite() || fit_scale <= 0.0 {
             // Minimised or zero-sized window.
-            ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+            ui.painter().rect_filled(full, 0.0, egui::Color32::BLACK);
             return;
         }
 
@@ -561,7 +567,7 @@ impl Yuva {
 
         let painter = ui.painter();
 
-        paint_background(painter, rect, &self.settings);
+        paint_background(painter, full, &self.settings);
 
         painter.image(
             paint_texture,
@@ -621,7 +627,7 @@ impl Yuva {
             None => false,
         };
 
-        self.show_video_controls(ui, rect, pointer);
+        self.show_video_controls(ui, full, pointer);
 
         // Top-left corner: status pill plus the Fit, Refresh and previous /
         // next buttons, shown while hovering it. Everything you need for
@@ -721,8 +727,10 @@ impl Yuva {
             self.show_side_arrows(ui, &ctx, rect);
         }
 
+        self.show_edit_panel(&ctx, full, reserve, modal);
+
         if self.confirm_delete.is_some() {
-            painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+            painter.rect_filled(full, 0.0, egui::Color32::from_black_alpha(150));
         }
     }
 }

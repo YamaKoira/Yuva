@@ -43,14 +43,12 @@ pub(crate) struct CropBox {
     /// Video: width and height snap to even numbers (yuv420p needs them).
     even: bool,
     drag: Option<CropDrag>,
-    /// Where the box was drawn last frame (screen points), so the video controls can stay out of its way.
-    pub(crate) on_screen: Option<Rect>,
 }
 
 impl CropBox {
     /// A box covering the whole picture.
     pub(crate) fn new(source: [u32; 2], even: bool) -> Self {
-        let mut crop = Self { source, x: 0, y: 0, w: source[0], h: source[1], even, drag: None, on_screen: None };
+        let mut crop = Self { source, x: 0, y: 0, w: source[0], h: source[1], even, drag: None };
         crop.set(0.0, 0.0, source[0] as f32, source[1] as f32);
         crop
     }
@@ -158,7 +156,6 @@ impl CropBox {
             to_screen(Vec2::new(self.x as f32, self.y as f32)),
             to_screen(Vec2::new((self.x + self.w) as f32, (self.y + self.h) as f32)),
         );
-        self.on_screen = Some(screen_box);
 
         if response.drag_started_by(egui::PointerButton::Primary) {
             let press = ctx
@@ -749,7 +746,7 @@ impl Yuva {
     }
 
     /// C or File operation > Crop. Videos crop in the Editor; images get a box
-    /// and a small Crop window. Pressing it again closes the image crop.
+    /// and the crop settings in the edit panel. Pressing it again closes the image crop.
     pub(crate) fn request_crop(&mut self, ctx: &egui::Context) {
         if self.video_active {
             if self.editor.open && self.editor.crop_enabled {
@@ -826,7 +823,7 @@ impl Yuva {
         }
     }
 
-    /// Enter in the Crop window: save `name-crop.ext` next to the image.
+    /// Enter or the Crop button: save `name-crop.ext` next to the image.
     pub(crate) fn save_image_crop(&mut self, ctx: &egui::Context) {
         let Some(crop) = self.image_crop.as_mut() else {
             return;
@@ -867,7 +864,8 @@ impl Yuva {
         crop.saving = Some((output, rx));
     }
 
-    /// The small Crop window for images, and finishing a save.
+    /// Drops a crop box that no longer belongs on screen, and finishes a save.
+    /// (The crop's controls are in the edit panel.)
     pub(crate) fn show_image_crop(&mut self, ctx: &egui::Context) {
         // Another file (or the folder view, or a video) took over: drop the box.
         let current = self.files.get(self.current_file).cloned();
@@ -901,7 +899,10 @@ impl Yuva {
                 }
             }
         }
+    }
 
+    /// The crop's part of the edit panel for pictures (see edit_panel.rs).
+    pub(crate) fn crop_panel_ui(&mut self, ui: &mut egui::Ui) {
         let Some(crop) = self.image_crop.as_mut() else {
             return;
         };
@@ -912,61 +913,44 @@ impl Yuva {
         let target = crop_output_path(&crop.path);
         let animated = crop.animation.is_some();
 
-        let closed = crate::dialog_window::show_detached(
-            ctx,
-            "yuva-crop",
+        cancel |= crate::edit_panel::header(
+            ui,
             "Crop",
-            Vec2::new(470.0, 110.0),
-            false,
-            |ui| {
-                // Keys work here too, so it doesn't matter which window was clicked last.
-                let typing = ui.ctx().memory(|memory| memory.focused().is_some());
-                if !typing && !saving {
-                    let (enter, escape, c) = ui.ctx().input_mut(|i| {
-                        (
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::C),
-                        )
-                    });
-                    save |= enter;
-                    cancel |= escape || c;
-                }
-
-                ui.small("Drag on the picture to draw a box, drag its edges to resize. Shift keeps the shape, Ctrl+drag pans.");
-                ui.add_space(4.0);
-                ui.add_enabled_ui(!saving, |ui| {
-                    crop.cbox.fields(ui);
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if saving {
-                        ui.spinner();
-                        ui.label(if animated { "Cropping the animation..." } else { "Saving..." });
-                    } else {
-                        let crop_button = egui::Button::new(egui::RichText::new("Crop").strong())
-                            .min_size(Vec2::new(70.0, 0.0));
-                        if ui
-                            .add_enabled(!crop.cbox.is_full(), crop_button)
-                            .on_hover_text("Enter")
-                            .clicked()
-                        {
-                            save = true;
-                        }
-                        if ui.button("Cancel").on_hover_text("Esc").clicked() {
-                            cancel = true;
-                        }
-                        ui.small(format!("Saves as {}", file_name(&target)));
-                    }
-                });
-            },
+            &file_name(&crop.path),
+            "Drag on the picture to draw a box, drag its edges to resize. Shift keeps the shape, Ctrl+drag pans",
         );
 
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(!saving, |ui| {
+                crop.cbox.fields(ui);
+            });
+
+            ui.add_space(16.0);
+
+            if saving {
+                ui.spinner();
+                ui.label(if animated { "Cropping the animation..." } else { "Saving..." });
+            } else {
+                let crop_button = egui::Button::new(egui::RichText::new("Crop").strong()).min_size(Vec2::new(70.0, 0.0));
+
+                if ui.add_enabled(!crop.cbox.is_full(), crop_button).on_hover_text("Enter").clicked() {
+                    save = true;
+                }
+
+                if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                    cancel = true;
+                }
+
+                ui.weak(format!("Saves as {}", file_name(&target)));
+            }
+        });
+
         if save {
-            self.save_image_crop(ctx);
+            let ctx = ui.ctx().clone();
+            self.save_image_crop(&ctx);
         }
 
-        if (cancel || closed) && !saving {
+        if cancel && !saving {
             self.image_crop = None;
         }
     }

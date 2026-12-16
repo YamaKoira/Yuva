@@ -39,7 +39,7 @@ For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.co
 - **Started without a file**, Yuva opens the folder view, at your home folder, a folder you choose, or wherever it was last (Settings > General > Started without a file).
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off.
 - **Music mode.** Started with sound files (from Yile, or "Open with" Yuva in Explorer), Yuva becomes a music player: cover art, title / artist / album, seek bar, shuffle, repeat and volume, with a queue you can reorder. Sound files can also be listed in the folder view and play like videos (Settings > Video > Include audio files).
-- **Clip cutting.** [Yut](https://github.com/YamaKoira/Yut), a video cutter, is built in: an Editor window turns the video seek bar into a start/end selector. It only needs ffmpeg (see below).
+- **Clip cutting.** [Yut](https://github.com/YamaKoira/Yut), a video cutter, is built in: the Editor turns the video seek bar into a start/end selector. It only needs ffmpeg (see below).
 
 ## Supported image formats
 
@@ -160,7 +160,7 @@ Sound files clicked in Yuva's own folder view are a different thing: with **Sett
 [Yut](https://github.com/YamaKoira/Yut) cuts video clips (and can make a Discord-sized copy). It is compiled into Yuva as a library, so there is no separate program to install; it only needs ffmpeg (and ffprobe, which comes with it).
 
 1. Make sure ffmpeg is on your `PATH`, next to `yuva.exe`, or set in Settings.
-2. Open a video and click **Editor** (or press **E**). Drag the two handles on the seek bar to choose the start and end, or press **[** and **]** at the playhead. The floating Editor window also has start/end fields, a format choice, H.265, the Discord-sized copy, a `cut` folder, opening the result, copying the result to the clipboard, what to do with the original, a progress bar and Yut's output.
+2. Open a video and click **Editor** (or press **E**). Drag the two handles on the seek bar to choose the start and end, or press **[** and **]** at the playhead. A see-through panel slides up from the bottom with start/end fields, a format choice, H.265, the Discord-sized copy, a `cut` folder, opening the result, copying the result to the clipboard, what to do with the original, a progress bar and Yut's output.
 3. To crop the video, tick **Crop the video** in the Editor (or press **C**) and draw the box on the video. Sizes snap to even numbers. **Copy the audio as it is** is on by default.
 
 The Editor remembers its options between runs (permanent delete is never remembered).
@@ -182,7 +182,7 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | **E** (video) | Open the Editor: cut a clip with [Yut](https://github.com/YamaKoira/Yut). Drag the two handles on the seek bar, or press **[** and **]** at the playhead |
 | **Drop a file onto Yuva** | Open the dropped file |
 | **R** / **Shift+R** | Rotate right / left and save (JPEG and PNG) |
-| **C** | Crop: a box on images (Enter or the Crop button saves, Esc cancels); on videos, the Editor with crop on. The Crop and Editor windows are separate windows, and their keys work from either window |
+| **C** | Crop: a box on images (Enter or the Crop button saves, Esc cancels); on videos, the Editor with crop on. Their settings slide up in a panel at the bottom |
 | Crop box | Drag to draw a box, drag its edges, corners or the tabs inside them to resize, drag inside to move. **Shift** keeps the shape (a square when drawing), **Ctrl+drag** pans |
 | **Insert** | Copy the current file to Favorites |
 | **Delete** | Move the current file to the Recycle Bin |

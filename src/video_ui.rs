@@ -261,23 +261,16 @@ impl Yuva {
             rect.right_bottom(),
         );
 
-        // While a video crop box is shown, the bar keeps out of its way: it only comes up below the box's bottom
-        // edge (and its handles), never while the box is being dragged.
-        let crop_box = (self.editor.open && self.editor.crop_enabled).then(|| self.editor.crop.as_ref()).flatten();
-        let over_crop = crop_box.is_some_and(|c| {
-            c.dragging() || c.on_screen.is_some_and(|b| pointer.is_some_and(|p| p.y < b.bottom() + 28.0))
-        });
-
-        // The bar fades in near the bottom and out when the pointer leaves.
-        let wanted = self.video_scrubbing || (!over_crop && pointer.is_some_and(|p| zone.contains(p)));
+        // The bar fades in near the bottom and out when the pointer leaves. With the Editor open it
+        // stays up under the edit panel (its handles are the clip's start and end).
+        let wanted = self.video_scrubbing || self.editor.open || pointer.is_some_and(|p| zone.contains(p));
         let opacity = ui.ctx().animate_value_with_time(
             ui.id().with("video-controls-fade"),
             wanted as u8 as f32,
             if wanted { 0.12 } else { 0.2 },
         );
 
-        // Not even fading out over the crop box: its strip would still catch the handle under it.
-        if opacity <= 0.0 || (over_crop && !self.video_scrubbing) {
+        if opacity <= 0.0 {
             return;
         }
 
@@ -289,8 +282,11 @@ impl Yuva {
         let highlight = egui::Color32::from_white_alpha(30);
         let id = ui.id().with("video-controls");
 
-        let bar = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 40.0), rect.right_bottom());
-        painter.rect_filled(bar, 0.0, egui::Color32::from_black_alpha(170));
+        let bar = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.bottom() - crate::edit_panel::VIDEO_BAR_HEIGHT),
+            rect.right_bottom(),
+        );
+        painter.rect_filled(bar, 0.0, crate::edit_panel::PANEL_FILL);
         // Registered after the picture, so it sits on top of it: clicks between the controls stop here.
         let _strip = ui.interact(bar, id.with("strip"), egui::Sense::click_and_drag());
 

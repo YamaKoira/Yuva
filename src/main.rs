@@ -35,6 +35,7 @@ mod yile_link;
 mod convert;
 mod crop;
 mod editor;
+mod edit_panel;
 mod decode;
 mod hq_scale;
 mod favorites;
@@ -383,10 +384,12 @@ struct Yuva {
     properties: Option<FileProperties>,
     rename: Option<RenameState>,
     convert_task: Option<ConvertTask>,
-    /// The Editor window (cutting clips with Yut).
+    /// The Editor (cutting clips with Yut).
     editor: EditorState,
     /// Cropping the image on screen (File operation > Crop, or C).
     image_crop: Option<ImageCrop>,
+    /// The panel at the bottom with the Editor's or the crop's settings.
+    edit_panel: edit_panel::EditPanel,
     /// Setting the wallpaper in the background: the result (picture name, or the error).
     wallpaper_task: Option<Receiver<Result<String, String>>>,
     /// The picture resampled to its on-screen size (Settings: high-quality smoothing).
@@ -520,6 +523,7 @@ impl Yuva {
             rename: None,
             convert_task: None,
             image_crop: None,
+            edit_panel: edit_panel::EditPanel::default(),
             wallpaper_task: None,
             hq: HqScale::default(),
             title_path: None,
@@ -813,7 +817,7 @@ impl Yuva {
             self.show_properties(&ctx);
         }
 
-        self.show_editor(&ctx);
+        self.show_editor();
         self.show_image_crop(&ctx);
 
         self.loader
