@@ -568,7 +568,15 @@ pub(crate) fn list_gallery(dir: &Path) -> Vec<GalleryEntry> {
     }
 
     folders.sort_by_cached_key(|entry| FileKey::name(&entry.name));
-    files.sort_by_cached_key(|entry| file_sort_key(&entry.path));
+    if sort_mode_is(SortBy::Yile) {
+        let mut paths: Vec<PathBuf> = files.iter().map(|entry| entry.path.clone()).collect();
+        sort_files(&mut paths);
+        let rank: std::collections::HashMap<&PathBuf, usize> =
+            paths.iter().enumerate().map(|(index, path)| (path, index)).collect();
+        files.sort_by_cached_key(|entry| rank.get(&entry.path).copied().unwrap_or(usize::MAX));
+    } else {
+        files.sort_by_cached_key(|entry| file_sort_key(&entry.path));
+    }
 
     let mut entries = Vec::with_capacity(folders.len() + files.len() + 1);
 
@@ -2249,8 +2257,11 @@ impl Yuva {
     }
 
     /// Settings > Sort by changed: re-order the file list and the folder view.
+    /// With "Same as Yile", also when Yile's remembered views change (checked every couple of seconds).
     pub(crate) fn apply_sort_setting(&mut self, ctx: &egui::Context) {
-        if sort_mode_is(self.settings.sort_by) {
+        let yile_changed = self.settings.sort_by == SortBy::Yile && crate::yile_order::take_change();
+
+        if sort_mode_is(self.settings.sort_by) && !yile_changed {
             return;
         }
 

@@ -628,6 +628,7 @@ impl Yuva {
         };
 
         self.show_video_controls(ui, full, pointer);
+        self.hide_idle_cursor(&ctx, full, pointer, modal);
 
         // Top-left corner: status pill plus the Fit, Refresh and previous /
         // next buttons, shown while hovering it. Everything you need for

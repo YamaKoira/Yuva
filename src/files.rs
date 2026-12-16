@@ -38,6 +38,7 @@ fn sort_mode_number(sort: SortBy) -> u8 {
         SortBy::Filename => 0,
         SortBy::FileType => 1,
         SortBy::MediaType => 2,
+        SortBy::Yile => 3,
     }
 }
 
@@ -254,6 +255,11 @@ pub(crate) fn file_sort_key(path: &Path) -> FileKey {
 }
 
 pub(crate) fn sort_files(files: &mut [PathBuf]) {
+    if sort_mode_is(SortBy::Yile) {
+        crate::yile_order::sort(files);
+        return;
+    }
+
     let key = |path: &PathBuf| file_sort_key(path);
 
     // Worth spreading over the cores only for big folders.

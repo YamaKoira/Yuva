@@ -3,6 +3,21 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// How long the pointer has to stay still over a playing video before it hides.
+const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(1500);
+
+/// Where the pointer was last frame and since when it hasn't moved.
+pub(crate) struct CursorIdle {
+    last_pos: Option<Pos2>,
+    still_since: Instant,
+}
+
+impl Default for CursorIdle {
+    fn default() -> Self {
+        Self { last_pos: None, still_since: Instant::now() }
+    }
+}
+
 impl Yuva {
     pub(crate) fn ensure_video(&mut self, ctx: &egui::Context) -> bool {
         if self.video.is_some() {
@@ -241,6 +256,44 @@ impl Yuva {
     /// Play / pause, seek bar, time and volume in a strip along the whole bottom
     /// edge, shown while hovering the bottom of the window. While it shows, the
     /// strip takes every click, so a near miss never pans or drags the video.
+    /// Over a playing video, the pointer goes away once it has been still for a
+    /// moment (like mpv); any movement brings it back. Not while paused, over the
+    /// seek bar, with the Editor or crop box up, a menu or dialog open, or a button held.
+    pub(crate) fn hide_idle_cursor(&mut self, ctx: &egui::Context, rect: Rect, pointer: Option<Pos2>, modal: bool) {
+        let now = Instant::now();
+        let moved = pointer != self.cursor_idle.last_pos;
+        self.cursor_idle.last_pos = pointer;
+
+        if moved {
+            self.cursor_idle.still_since = now;
+        }
+
+        let playing = self.video_active && self.video.as_ref().is_some_and(|video| !video.paused());
+        let controls_zone = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 120.0), rect.right_bottom());
+        let busy = modal
+            || self.editor.open
+            || self.crop_active()
+            || self.video_scrubbing
+            || egui::Popup::is_any_open(ctx)
+            || ctx.input(|i| i.pointer.any_down());
+
+        let Some(p) = pointer else {
+            return;
+        };
+
+        if !playing || busy || !rect.contains(p) || controls_zone.contains(p) {
+            return;
+        }
+
+        let still = now.duration_since(self.cursor_idle.still_since);
+
+        if still >= CURSOR_HIDE_AFTER {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        } else {
+            ctx.request_repaint_after(CURSOR_HIDE_AFTER - still);
+        }
+    }
+
     pub(crate) fn show_video_controls(&mut self, ui: &egui::Ui, rect: Rect, pointer: Option<Pos2>) {
         if !self.video_active {
             return;

@@ -219,6 +219,9 @@ pub(crate) struct EditorState {
     pub(crate) crop_enabled: bool,
     /// The crop box (made once the video's size is known).
     pub(crate) crop: Option<CropBox>,
+    /// The open video's length, so a selection covering all of it can be
+    /// sent to Yut as "the whole file" instead of a cut.
+    duration: Option<f64>,
     /// A clipboard copy in progress: (file name, result).
     copy_task: Option<(String, Receiver<Result<(), String>>)>,
     /// The Yut output list is unfolded in the panel. Not remembered.
@@ -253,6 +256,7 @@ impl Default for EditorState {
             mute: false,
             crop_enabled: false,
             crop: None,
+            duration: None,
             copy_task: None,
             show_log: false,
             last_loop_seek: None,
@@ -340,21 +344,43 @@ impl EditorState {
             return Err("The end must come after the start".to_owned());
         }
 
+        // Start at 0 and end at the very end is the whole video: no cut, so
+        // Yut compresses or converts straight from the original instead of
+        // first re-encoding a full-length "clip".
+        let whole = self.covers_whole(start, end);
         let audio_only = self.format.audio_only();
         // Muting wins over copying the audio (there's none left to copy); an audio-only format can't be muted.
         let mute = self.mute && !audio_only;
+        let crop = self.active_crop().filter(|_| !audio_only).map(CropBox::yut_crop);
+        let h265 = self.h265 && self.format.allows_h265();
+
+        if whole && !self.dc && self.format.yut().is_none() && !h265 && crop.is_none() && !mute {
+            return Err(
+                "That's the whole video with nothing to change: pick Discord size, a format, H.265, a crop or mute"
+                    .to_owned(),
+            );
+        }
 
         Ok(yut::Job {
-            range: Some((start, end)),
+            range: (!whole).then_some((start, end)),
             dc: self.dc,
             new_folder: self.new_folder,
             format: self.format.yut(),
-            codec: (self.h265 && self.format.allows_h265()).then_some(yut::VideoCodec::H265),
-            crop: self.active_crop().filter(|_| !audio_only).map(CropBox::yut_crop),
+            codec: h265.then_some(yut::VideoCodec::H265),
+            crop,
             audio_copy: self.audio_copy && !mute,
             mute,
             ..yut::Job::new(input)
         })
+    }
+
+    /// Does start..end cover the whole video? (A few frames of slack, since
+    /// the handles and mpv's duration don't always agree to the millisecond.)
+    fn covers_whole(&self, start: f64, end: f64) -> bool {
+        const SLACK: f64 = 0.05;
+
+        self.duration
+            .is_some_and(|duration| duration > 0.0 && start <= SLACK && end >= duration - SLACK)
     }
 
     /// What the same cut looks like as a `yut` command, for the window.
@@ -440,7 +466,34 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 
 /// The ffmpeg the Editor will use (the Settings one, next to yuva, or on
 /// PATH), if it is really there.
+///
+/// The edit panel asks every frame; walking PATH that often meant dozens of
+/// disk lookups per frame during playback. The answer is kept for a few
+/// seconds (and dropped at once when the setting changes).
 pub(crate) fn locate_ffmpeg(configured: &str) -> Option<PathBuf> {
+    use std::sync::Mutex;
+
+    const KEEP: Duration = Duration::from_secs(5);
+    static KNOWN: Mutex<Option<(String, Instant, Option<PathBuf>)>> = Mutex::new(None);
+
+    if let Ok(known) = KNOWN.lock() {
+        if let Some((setting, at, found)) = known.as_ref() {
+            if setting == configured && at.elapsed() < KEEP {
+                return found.clone();
+            }
+        }
+    }
+
+    let found = locate_ffmpeg_now(configured);
+
+    if let Ok(mut known) = KNOWN.lock() {
+        *known = Some((configured.to_owned(), Instant::now(), found.clone()));
+    }
+
+    found
+}
+
+fn locate_ffmpeg_now(configured: &str) -> Option<PathBuf> {
     let found = find_ffmpeg(configured);
     let path = PathBuf::from(&found);
 
@@ -928,6 +981,8 @@ impl Yuva {
             }
         }
 
+        self.editor.duration = (video_active && duration > 0.0).then_some(duration);
+
         if video_active && duration > 0.0 {
             if self.editor.end.is_none() {
                 self.editor.end = Some(duration);
@@ -1213,6 +1268,28 @@ mod crop_arg_tests {
         // A box over the whole video means no crop at all.
         editor.crop = Some(CropBox::new([1920, 1080], true));
         assert!(editor.job(path).unwrap().crop.is_none());
+    }
+
+    #[test]
+    fn whole_video_is_not_a_cut() {
+        let mut editor = EditorState::default();
+        editor.duration = Some(90.03);
+        editor.start = Some(0.0);
+        editor.end = Some(90.03);
+        let path = Path::new("clip.mp4");
+
+        // Nothing to change: refused before Yut runs.
+        assert!(editor.job(path).is_err());
+
+        // Compressing the whole video goes straight from the original.
+        editor.dc = true;
+        let job = editor.job(path).unwrap();
+        assert!(job.range.is_none() && job.dc);
+        assert!(!editor.command_line(path).contains("0:00"));
+
+        // A real cut still is one.
+        editor.end = Some(60.0);
+        assert_eq!(editor.job(path).unwrap().range, Some((0.0, 60.0)));
     }
 
     #[test]

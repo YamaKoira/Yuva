@@ -346,6 +346,8 @@ impl Yuva {
                             ui.radio_value(&mut self.settings.sort_by, SortBy::FileType, "File type");
                             ui.radio_value(&mut self.settings.sort_by, SortBy::MediaType, "Media type")
                                 .on_hover_text("Images first, then animated images (GIF, APNG, animated WebP), then videos, then sound files; each by name (as in Yile)");
+                            ui.radio_value(&mut self.settings.sort_by, SortBy::Yile, "Same as Yile")
+                                .on_hover_text("Each folder in the order Yile shows it: its sort, direction and grouping (follows changes made in Yile)");
                         });
 
                         #[cfg(windows)]

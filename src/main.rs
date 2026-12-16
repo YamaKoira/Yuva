@@ -31,6 +31,7 @@ mod video_ui;
 mod viewer;
 mod dialog_window;
 mod yile_link;
+mod yile_order;
 
 mod convert;
 mod crop;
@@ -421,6 +422,8 @@ struct Yuva {
     video_active: bool,
     video_init_failed: bool,
     video_scrubbing: bool,
+    /// Hides the pointer over a playing video once it stops moving (see video_ui.rs).
+    cursor_idle: video_ui::CursorIdle,
     video_resume: Option<VideoResume>,
     video_loaded_at: Option<Instant>,
 
@@ -544,6 +547,7 @@ impl Yuva {
             video_active: false,
             video_init_failed: false,
             video_scrubbing: false,
+            cursor_idle: Default::default(),
             video_resume: None,
             video_loaded_at: None,
             zoom_scale: None,

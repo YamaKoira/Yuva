@@ -7,6 +7,9 @@ use super::*;
 /// Height of the counter pill (about the titlebar's).
 const PILL_HEIGHT: f32 = 32.0;
 
+/// How far past the pill's right and bottom edges the pointer still counts as on it.
+const COUNTER_HOVER_MARGIN: f32 = 40.0;
+
 /// How long the counter stays after each image change.
 const COUNTER_FLASH: Duration = Duration::from_millis(1500);
 
@@ -68,7 +71,10 @@ impl Yuva {
         let pin_width = 30.0;
         let rect = Rect::from_min_size(top_left, Vec2::new(14.0 + galley.size().x + 6.0 + pin_width, PILL_HEIGHT));
 
-        let hovered = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p));
+        // A generous area around the pill counts as on it, so it doesn't vanish the
+        // moment the pointer slips off its edge on the way to the pin.
+        let hover_zone = Rect::from_min_max(rect.min, rect.max + Vec2::new(COUNTER_HOVER_MARGIN, COUNTER_HOVER_MARGIN));
+        let hovered = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| hover_zone.contains(p));
         let wanted = self.settings.counter_pinned || bar_showing || flashing || (hovered && self.counter.shown);
         let time = if wanted { 0.12 } else { 0.2 };
         let opacity = ctx.animate_value_with_time(egui::Id::new("yuva-counter-pill"), wanted as u8 as f32, time);

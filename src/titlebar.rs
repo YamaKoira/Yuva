@@ -142,7 +142,7 @@ impl Yuva {
             // the bar's left end to a little past the pill, down to just under it.
             let near_pill = |p: Pos2| {
                 self.titlebar.pill_rect.is_some_and(|pill| {
-                    Rect::from_min_max(bar.min, Pos2::new(pill.right() + 60.0, pill.bottom() + 10.0)).contains(p)
+                    Rect::from_min_max(bar.min, Pos2::new(pill.right() + 80.0, pill.bottom() + 40.0)).contains(p)
                 })
             };
             // Heading from the bar towards the pill: inside the triangle between the last
@@ -153,7 +153,7 @@ impl Yuva {
                     p,
                     a,
                     Pos2::new(pill.right() + 60.0, pill.top() - 4.0),
-                    Pos2::new(pill.left(), pill.bottom() + 10.0),
+                    Pos2::new(pill.left(), pill.bottom() + 40.0),
                 ),
                 _ => false,
             };

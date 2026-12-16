@@ -22,6 +22,8 @@ pub(crate) enum SortBy {
     FileType,
     /// Images, then animated images, then videos, then sound files (as Yile's "Media type"), each by name.
     MediaType,
+    /// Whatever Yile shows the folder in (its remembered sort and grouping for it, see yile_order.rs).
+    Yile,
 }
 
 /// How the folder view lays out its items (like Yile's views).
