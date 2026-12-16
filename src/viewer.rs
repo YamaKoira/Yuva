@@ -465,7 +465,7 @@ impl Yuva {
 
         // Drag out to Explorer: hold Ctrl when the drag starts to copy.
         // (Windows only; see start_native_drag.)
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             if !modal
                 && fully_zoomed_out

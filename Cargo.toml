@@ -1,10 +1,12 @@
 [package]
 name = "yuva"
-version = "0.7.19"
+version = "0.7.21"
 edition = "2024"
 
 [dependencies]
 eframe = { version = "0.36", features = ["persistence", "glow"] }
+# Only for the clipboard hooks of the patched copy in vendor/ (see wl_dnd.rs).
+egui-winit = { version = "0.36", default-features = false }
 image = { version = "0.25", default-features = false, features = [
     "png",
     "jpeg",
@@ -28,6 +30,8 @@ rfd = "0.15"
 rayon = "1"
 # High-quality (Lanczos, SIMD) downscaling of the picture to its on-screen size.
 fast_image_resize = { version = "5", features = ["rayon"] }
+# SVG pictures (drawn to pixels when opened).
+resvg = "0.45"
 # Reads font measurements, to line fallback fonts up on the same baseline.
 ttf-parser = "0.25"
 libmpv2 = { version = "6", optional = true }
@@ -43,6 +47,12 @@ ron = "0.12"
 # mouse button after a native drag-and-drop (see platform.rs).
 [target.'cfg(windows)'.dependencies]
 drag = "2.1"
+raw-window-handle = "0.6"
+
+# Linux: drag-and-drop and the clipboard on Wayland, on winit's own
+# connection (see wl_dnd.rs). winit itself has no drag-and-drop there.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", features = ["system"] }
 raw-window-handle = "0.6"
 
 # Video playback needs libmpv; see libmpv/README.txt and build.bat.
@@ -83,3 +93,9 @@ opt-level = 3
 [patch.crates-io]
 drag = { path = "vendor/drag" }
 libmpv2 = { path = "vendor/libmpv2" }
+#
+# Vendored copy of `egui-winit` with one change: the app can supply the
+# clipboard (clipboard.rs, set_clipboard_hooks). On Wayland that keeps
+# smithay-clipboard from making a data device of its own, which would
+# otherwise get every drop instead of Yuva (KWin only uses the first one).
+egui-winit = { path = "vendor/egui-winit" }

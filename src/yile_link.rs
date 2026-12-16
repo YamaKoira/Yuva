@@ -1,12 +1,12 @@
 //! Sharing with Yile, the file manager: Yuva can use Yile's own trash (instead of the Recycle Bin) and Yile's
-//! thumbnail cache (as an instant preview while the full image decodes). Both live in `<drive>\.yuva\...` at the
-//! root of the file's drive (system drive: a folder under %LOCALAPPDATA%\Yama\Yile), and the formats below match
-//! Yile's exactly, so the two programs can use the same folders.
+//! thumbnail cache (as an instant preview while the full image decodes). Both live in the `.ycore` folder of the
+//! file's drive (see ycore.rs; otherwise in Yile's own data folders), and the formats below match Yile's exactly,
+//! so the two programs can use the same folders.
 
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -21,43 +21,30 @@ struct TrashItem {
 
 static TRASH_LOCK: Mutex<()> = Mutex::new(());
 
+/// Yile's own folders (where the `directories` crate puts them for Yile): `kind` is "data" or "cache".
+#[cfg(windows)]
 fn local_app_dir(kind: &str) -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
         .unwrap_or_else(std::env::temp_dir);
     base.join("Yama").join("Yile").join(kind)
 }
 
-/// `C:\`-style root of a Windows path (None elsewhere).
-fn drive_root(path: &Path) -> Option<PathBuf> {
-    let mut it = path.components();
-    match (it.next(), it.next()) {
-        (Some(Component::Prefix(prefix)), Some(Component::RootDir)) => Some(PathBuf::from(format!(
-            "{}\\",
-            prefix.as_os_str().to_string_lossy()
-        ))),
-        _ => None,
-    }
-}
-
-/// The `.yuva` folder on the file's own drive, unless that is the system drive.
-fn drive_yuva_dir(path: &Path) -> Option<PathBuf> {
-    let root = drive_root(path)?;
-    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-    if root
-        .to_string_lossy()
-        .trim_end_matches('\\')
-        .eq_ignore_ascii_case(system.trim_end_matches('\\'))
-    {
-        return None;
-    }
-    Some(root.join(".yuva"))
+/// Yile's own folders on Linux: ~/.local/share/yile and ~/.cache/yile.
+#[cfg(not(windows))]
+fn local_app_dir(kind: &str) -> PathBuf {
+    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let base = if kind == "cache" {
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"))
+    };
+    base.join("yile")
 }
 
 fn trash_dir_for(path: &Path) -> PathBuf {
-    match drive_yuva_dir(path) {
-        Some(yuva) => yuva.join("trash"),
+    match crate::ycore::dir_for(path) {
+        Some(store) => store.join("trash"),
         None => local_app_dir("data").join("trash"),
     }
 }
@@ -106,7 +93,7 @@ pub(crate) fn trash_file(path: &Path) -> Result<(), String> {
     if fresh {
         if let Some(yuva) = trash
             .parent()
-            .filter(|p| p.file_name().is_some_and(|n| n == ".yuva"))
+            .filter(|p| p.file_name().is_some_and(|n| n == crate::ycore::NAME))
         {
             hide(yuva);
         }
@@ -147,13 +134,7 @@ pub(crate) fn trash_file(path: &Path) -> Result<(), String> {
 
 /// Stable FNV-1a key from the drive-relative path, modification time and size (identical to Yile's).
 fn cache_key(path: &Path, modified_secs: u64, size: u64) -> String {
-    let rel: Vec<String> = path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(n) => Some(n.to_string_lossy().to_lowercase()),
-            _ => None,
-        })
-        .collect();
+    let rel = crate::ycore::key_parts(path);
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in rel
         .join("/")
@@ -179,8 +160,8 @@ pub(crate) fn cached_thumbnail(path: &Path) -> Option<eframe::egui::ColorImage> 
     let key = cache_key(path, modified, meta.len());
 
     let mut dirs = Vec::new();
-    if let Some(yuva) = drive_yuva_dir(path) {
-        dirs.push(yuva.join("thumbs"));
+    if let Some(store) = crate::ycore::dir_for(path) {
+        dirs.push(store.join("thumbs"));
     }
     dirs.push(local_app_dir("cache").join("thumbs"));
 

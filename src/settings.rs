@@ -119,7 +119,7 @@ pub(crate) struct Settings {
     /// (Lanczos) once the view settles. Sharper, and no jaggies on fine lines.
     pub(crate) hq_downscaling: bool,
     /// Images preloaded on each side of the current one.
-    /// Delete into Yile's trash (`<drive>\.yuva\trash`, restorable from Yile) instead of the Recycle Bin.
+    /// Delete into Yile's trash (`<drive>\.ycore\trash`, restorable from Yile) instead of the Recycle Bin.
     pub(crate) use_yile_trash: bool,
     /// Show Yile's cached thumbnail right away while the full image is still loading.
     pub(crate) use_yile_thumbnails: bool,

@@ -238,7 +238,7 @@ impl Yuva {
 
     /// Windows only: the `drag` crate needs a GTK window on Linux, and eframe
     /// (winit) doesn't have one.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn start_native_drag(
         &mut self,
         ctx: &egui::Context,
@@ -255,16 +255,22 @@ impl Yuva {
             return;
         };
 
-        if self.settings.keep_playing_while_dragging {
+        if cfg!(target_os = "linux") || self.settings.keep_playing_while_dragging {
             tracing::debug!(path = %path.display(), "Starting detached file drag");
 
             drag::set_toggle_mode(self.settings.drag_toggle.drag_mode());
 
-            match drag::start_drag_detached(
-                frame,
-                vec![path.clone()],
-                drag::Image::Raw(TRANSPARENT_DRAG_PREVIEW.to_vec()),
-            ) {
+            // Wayland shows whatever picture we give it next to the cursor:
+            // a thumbnail of the picture on screen. (Windows draws its own.)
+            #[cfg(target_os = "linux")]
+            let preview = match self.current.as_ref().and_then(|c| c.frames.first()) {
+                Some(frame) if !self.video_active => drag::thumbnail(&frame.image, 96),
+                _ => drag::Image::Raw(TRANSPARENT_DRAG_PREVIEW.to_vec()),
+            };
+            #[cfg(windows)]
+            let preview = drag::Image::Raw(TRANSPARENT_DRAG_PREVIEW.to_vec());
+
+            match drag::start_drag_detached(frame, vec![path.clone()], preview) {
                 Ok(rx) => {
                     self.pending_drag = Some(PendingDrag {
                         rx,
@@ -381,7 +387,7 @@ impl Yuva {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn drag_failed(&mut self, path: &Path, error: &str) {
         let text = path.to_string_lossy();
 
@@ -405,12 +411,12 @@ impl Yuva {
 
     /// Is a file being dragged out right now (on its own thread)?
     pub(crate) fn drag_in_progress(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.pending_drag.is_some()
         }
 
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             false
         }
@@ -418,7 +424,7 @@ impl Yuva {
 
     /// Each frame: has the detached drag finished? Then do what the blocking
     /// drag did once `start_drag` returned.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn poll_pending_drag(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let Some(pending) = self.pending_drag.as_ref() else {
             return;

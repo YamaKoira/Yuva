@@ -2,8 +2,8 @@
 //! "has loose files" marker, and thumbnails for the Icons view.
 //!
 //! Folder icons are only read here; Yile sets them. Where they live (same rules as Yile, so both show the same):
-//! - the folder's own `.yuva\folder-icon.png` / `folder-icon-loose.png` (these win when present);
-//! - otherwise the icon index: `<drive>\.yuva\icons\index.json` on non-system drives, or Yile's data folder
+//! - the folder's own `.ycore\folder-icon.png` / `folder-icon-loose.png` (these win when present);
+//! - otherwise the icon index: `<drive>\.ycore\icons\index.json` on non-system drives, or Yile's data folder
 //!   (`%LOCALAPPDATA%\Yama\Yile\data\icons`) for the system drive;
 //! - otherwise Yile's default icons (Settings > Default folder icons in Yile).
 //!
@@ -244,29 +244,15 @@ pub(crate) fn is_network_path(path: &Path) -> bool {
     }
 }
 
-#[cfg(windows)]
-fn drive_root(path: &Path) -> Option<PathBuf> {
-    let mut it = path.components();
-    match (it.next(), it.next()) {
-        (Some(Component::Prefix(p)), Some(Component::RootDir)) => {
-            Some(PathBuf::from(format!("{}\\", p.as_os_str().to_string_lossy())))
-        }
-        _ => None,
-    }
-}
-
 /// The icon index that would hold `dir`, and its key there (identical to Yile's `store_for`).
 fn store_for(dir: &Path) -> (PathBuf, String) {
-    #[cfg(windows)]
-    if let Some(root) = drive_root(dir) {
-        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-        if !root.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(system.trim_end_matches('\\')) {
-            let rel: Vec<String> = dir
-                .components()
-                .filter_map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy().into_owned()) } else { None })
-                .collect();
-            return (root.join(".yuva").join("icons"), key_part(&rel.join("/")));
-        }
+    if let Some(root) = crate::ycore::drive_root(dir) {
+        let below = dir.strip_prefix(&root).unwrap_or(dir);
+        let rel: Vec<String> = below
+            .components()
+            .filter_map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy().into_owned()) } else { None })
+            .collect();
+        return (root.join(crate::ycore::NAME).join("icons"), key_part(&rel.join("/")));
     }
     let parts: Vec<String> = dir
         .components()
@@ -313,7 +299,7 @@ fn refs(files: [Option<PathBuf>; 2]) -> [Option<IconRef>; 2] {
 
 /// The folder's own pictures if it has any, else its icon-index entry.
 fn folder_files(dir: &Path, indexes: &mut HashMap<PathBuf, (Option<SystemTime>, Index)>) -> [Option<PathBuf>; 2] {
-    let own = dir.join(".yuva");
+    let own = dir.join(crate::ycore::NAME);
     let (n, l) = (own.join(OWN_NORMAL), own.join(OWN_LOOSE));
     let (hn, hl) = (n.is_file(), l.is_file());
     if hn || hl {
@@ -347,12 +333,12 @@ fn default_files() -> [Option<PathBuf>; 2] {
     [OWN_NORMAL, OWN_LOOSE].map(|name| Some(dir.join(name)).filter(|p| p.is_file()))
 }
 
-/// Files that don't make a folder "loose": hidden ones, `.yuva`, desktop.ini, Thumbs.db (same as Yile).
+/// Files that don't make a folder "loose": hidden ones, `.ycore`, desktop.ini, Thumbs.db (same as Yile).
 pub(crate) fn has_loose_files(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else { return false };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.eq_ignore_ascii_case(".yuva") || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db") {
+        if crate::ycore::is_store_name(std::ffi::OsStr::new(&name)) || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db") {
             continue;
         }
         let is_file = match entry.file_type() {
@@ -739,11 +725,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("yuva-gi-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let dir = base.join("Pics");
-        fs::create_dir_all(dir.join(".yuva")).unwrap();
+        fs::create_dir_all(dir.join(crate::ycore::NAME)).unwrap();
         let mut indexes = HashMap::new();
         assert_eq!(folder_files(&dir, &mut indexes), [None, None]);
 
-        fs::write(dir.join(".yuva").join(OWN_LOOSE), b"x").unwrap();
+        fs::write(dir.join(crate::ycore::NAME).join(OWN_LOOSE), b"x").unwrap();
         let got = folder_files(&dir, &mut indexes);
         assert!(got[0].is_none() && got[1].as_ref().is_some_and(|p| p.ends_with(OWN_LOOSE)));
 
@@ -758,7 +744,7 @@ mod tests {
     fn loose_files_ignore_hidden_and_yuva() {
         let base = std::env::temp_dir().join(format!("yuva-loose-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join(".yuva")).unwrap();
+        fs::create_dir_all(base.join(crate::ycore::NAME)).unwrap();
         fs::create_dir_all(base.join("sub")).unwrap();
         fs::write(base.join("desktop.ini"), b"x").unwrap();
         assert!(!has_loose_files(&base));

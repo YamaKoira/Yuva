@@ -58,6 +58,8 @@ pub(crate) fn init_logging(
     };
 
     let (writer, guard) = tracing_appender::non_blocking(file_appender);
+    // No real paths or file names in the logs (see anonlog.rs).
+    let writer = AnonWriter(writer);
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| {
@@ -294,5 +296,32 @@ pub(crate) fn prune_old_logs(directory: &Path) {
         if too_old {
             let _ = fs::remove_file(&path);
         }
+    }
+}
+
+/// Passes every log line through `anonlog::anonymize` on its way to the file.
+/// (tracing writes each event with one call, so lines arrive whole.)
+#[derive(Clone)]
+struct AnonWriter<M>(M);
+
+struct AnonLine<W>(W);
+
+impl<'a, M: tracing_subscriber::fmt::MakeWriter<'a>> tracing_subscriber::fmt::MakeWriter<'a> for AnonWriter<M> {
+    type Writer = AnonLine<M::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        AnonLine(self.0.make_writer())
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for AnonLine<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let line = crate::anonlog::anonymize(&String::from_utf8_lossy(buf));
+        self.0.write_all(line.as_bytes())?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
     }
 }

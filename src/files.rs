@@ -24,7 +24,7 @@ pub(crate) fn supported_image(path: &Path) -> bool {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
                 "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "bmp" | "tif" | "tiff"
-                    | "ico" | "tga" | "qoi"
+                    | "ico" | "tga" | "qoi" | "svg" | "svgz"
             )
         })
 }

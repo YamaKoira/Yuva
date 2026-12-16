@@ -55,10 +55,10 @@ impl DirWatch {
             }
 
             // Yile's folder icons and the shared thumbnail cache live in
-            // ".yuva" folders; their churn is not a change to the folder.
+            // ".ycore" folders; their churn is not a change to the folder.
             let only_cache = !event.paths.is_empty()
                 && event.paths.iter().all(|path| {
-                    path.components().any(|part| part.as_os_str() == ".yuva")
+                    path.components().any(|part| crate::ycore::is_store_name(part.as_os_str()))
                 });
             if only_cache {
                 return;

@@ -357,6 +357,10 @@ mod real {
             self.seen.eof.set(false);
             self.seen.time_pos.set(None);
             self.seen.paused.set(paused);
+            // Forget the last video's size: until mpv says how big this one is, nothing is drawn, so a tall video
+            // isn't squeezed into the previous one's wide frame (black bars at the sides) while it loads.
+            self.seen.dwidth.set(0);
+            self.seen.dheight.set(0);
 
             let _ = self.mpv.set_property("pause", paused);
             let _ = self.mpv.set_property("volume", volume);
@@ -503,6 +507,13 @@ mod real {
         }
 
         fn display_size(&self) -> Option<(i32, i32)> {
+            // The size didn't change from the last file, so mpv sent no change for it: ask.
+            if self.seen.dwidth.get() <= 0 && self.file_ready {
+                if let (Ok(w), Ok(h)) = (self.mpv.get_property::<i64>("dwidth"), self.mpv.get_property::<i64>("dheight")) {
+                    self.seen.dwidth.set(w);
+                    self.seen.dheight.set(h);
+                }
+            }
             let width = self.seen.dwidth.get();
             let height = self.seen.dheight.get();
 

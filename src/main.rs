@@ -58,6 +58,14 @@ mod overlays;
 mod dirwatch;
 mod gallery_ops;
 mod tile;
+mod ycore;
+mod anonlog;
+#[cfg(target_os = "linux")]
+mod wl_dnd;
+// Linux: the same drag-out calls as the `drag` crate's on Windows, done with wl_dnd.
+#[cfg(target_os = "linux")]
+#[path = "linux_drag.rs"]
+mod drag;
 
 use convert::*;
 use crop::*;
@@ -84,7 +92,7 @@ use image::{AnimationDecoder, ImageDecoder};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const TRANSPARENT_DRAG_PREVIEW: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
     8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 8, 215, 99, 248, 207,
@@ -93,6 +101,9 @@ const TRANSPARENT_DRAG_PREVIEW: &[u8] = &[
 ];
 
 const FIT_TOLERANCE: f32 = 1.001;
+
+/// The window can't be made smaller than this (the titlebar and its buttons still fit).
+const MIN_WINDOW_SIZE: Vec2 = Vec2::new(420.0, 320.0);
 
 const MAX_ZOOM: f32 = 50.0;
 
@@ -137,7 +148,7 @@ struct PendingMove {
 
 /// A drag-out running on its own thread (see `start_drag_detached` in the
 /// vendored drag crate), so the window keeps drawing and videos keep playing.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct PendingDrag {
     rx: std::sync::mpsc::Receiver<Result<drag::DetachedDrop, String>>,
     kind: DragKind,
@@ -146,7 +157,7 @@ struct PendingDrag {
     started: Instant,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 enum DragKind {
     /// The file on screen in the image view.
     Image(PathBuf),
@@ -326,8 +337,12 @@ struct Yuva {
     files: Vec<PathBuf>,
     current_file: usize,
     pending_moved_file: Option<PendingMove>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pending_drag: Option<PendingDrag>,
+    #[cfg(target_os = "linux")]
+    wl_dnd_started: bool,
+    #[cfg(target_os = "linux")]
+    last_screen_size: Option<Vec2>,
 
     loader: Loader,
     wanted: Option<Wanted>,
@@ -471,8 +486,12 @@ impl Yuva {
             files: Vec::new(),
             current_file: 0,
             pending_moved_file: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             pending_drag: None,
+            #[cfg(target_os = "linux")]
+            wl_dnd_started: false,
+            #[cfg(target_os = "linux")]
+            last_screen_size: None,
             loader: Loader::new(&cc.egui_ctx),
             wanted: None,
             rotation: None,
@@ -570,10 +589,40 @@ impl eframe::App for Yuva {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
+        // Wayland: drag-and-drop and the clipboard (winit has neither).
+        #[cfg(target_os = "linux")]
+        if !self.wl_dnd_started {
+            self.wl_dnd_started = true;
+            let wake = ctx.clone();
+            match wl_dnd::init(frame, move || wake.request_repaint()) {
+                Ok(()) => tracing::debug!(active = wl_dnd::active(), "Wayland drag-and-drop"),
+                Err(error) => tracing::warn!(error = %error, "Wayland drag-and-drop unavailable"),
+            }
+
+            // Plasma: tile next to / centre the new window (Wayland apps can't place themselves).
+            let first_window = self.music.is_none() && self.music_window_pending.is_none();
+            let centered = self.settings.window_start == WindowStart::Centered && tile::from_args().is_none();
+            tile::kwin_arrange(
+                "yuva",
+                false,
+                first_window && self.settings.tile_spawn,
+                (first_window && centered).then_some(CENTERED_MAX_SHARE),
+            );
+        }
+
         if self.own_hwnd == 0 {
             self.own_hwnd = own_hwnd(frame);
-            if let Some(place) = self.pending_tile.take().filter(|_| self.own_hwnd != 0) {
-                tile::apply(self.own_hwnd, place);
+            if self.own_hwnd != 0 {
+                // Started with --tile (from another Yuva), or, with tiling on, next to the topmost
+                // other Yuva window whoever started this one (Explorer, Yile, the taskbar...).
+                let place = self.pending_tile.take().or_else(|| {
+                    (self.settings.tile_spawn && self.music.is_none() && self.music_window_pending.is_none())
+                        .then(|| tile::sibling_place(self.own_hwnd, false))
+                        .flatten()
+                });
+                if let Some(place) = place {
+                    tile::apply(self.own_hwnd, place);
+                }
             }
         }
 
@@ -636,6 +685,25 @@ impl eframe::App for Yuva {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
     }
+
+    /// Wayland: drops from other apps, and the button release the compositor
+    /// kept from us after a window move or a drag out (see wl_dnd.rs).
+    #[cfg(target_os = "linux")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        wl_dnd::raw_input_hook(raw_input, true);
+
+        // Resized by the compositor (Meta + drag, snapping to an edge) under a
+        // cursor that didn't move: where egui last saw the pointer is stale,
+        // so the side arrows would stay lit. Forget it until the next move.
+        let size = raw_input.screen_rect.map(|r| r.size());
+        if size.is_some() && size != self.last_screen_size {
+            let moved = raw_input.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_)));
+            if self.last_screen_size.is_some() && !moved {
+                raw_input.events.push(egui::Event::PointerGone);
+            }
+            self.last_screen_size = size;
+        }
+    }
 }
 
 impl Yuva {
@@ -674,7 +742,7 @@ impl Yuva {
 
         self.tick_dir_watch(&ctx);
         self.poll_transfer(&ctx);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         self.poll_pending_drag(&ctx, frame);
 
         // Coming back to the window (say from Explorer): pick up changes.
@@ -1058,7 +1126,7 @@ fn main() -> eframe::Result {
                 // Yuva draws its own titlebar unless the system one is chosen in Settings.
                 .with_decorations(stored_settings().is_some_and(|settings| settings.system_titlebar))
                 .with_inner_size([1000.0, 700.0])
-                .with_min_inner_size([200.0, 200.0]);
+                .with_min_inner_size([MIN_WINDOW_SIZE.x, MIN_WINDOW_SIZE.y]);
 
             // eframe puts back the picture window's last size and place whatever is
             // asked here, so the music window starts hidden and gets its own on the
@@ -1096,6 +1164,11 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+
+    // Wayland: Yuva does the clipboard itself, so eframe's own doesn't take
+    // the drops (see wl_dnd.rs).
+    #[cfg(target_os = "linux")]
+    egui_winit::set_clipboard_hooks(wl_dnd::clipboard_hooks());
 
     let result = eframe::run_native(
         "Yuva",

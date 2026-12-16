@@ -4,7 +4,13 @@
 //! to a matching place: the other half (Yile) or exactly on top of it (Yuva). The new window gets that place as
 //! `--tile x,y,w,h` (screen pixels, the whole window rectangle) or `--tile max:x,y,w,h` (maximise on the screen
 //! that rectangle is on), and moves there on its first frame. Not snapped: nothing is passed, the usual
-//! remember / centered rules apply. Windows only; elsewhere these do nothing.
+//! remember / centered rules apply.
+//!
+//! A window started some other way (Explorer, the taskbar, another app) looks for an open window of the same
+//! program itself (`sibling_place`) and tiles against the topmost one.
+//!
+//! Linux (KDE Plasma on Wayland): apps can't place their own windows there, so a short KWin script does the same
+//! thing, and "Start centered" too (`kwin_arrange`).
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
@@ -44,6 +50,7 @@ fn parse(text: &str) -> Option<Place> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct R {
     l: i32,
     t: i32,
@@ -53,6 +60,7 @@ struct R {
 
 /// Where a new window goes, given ours (`frame` = what the eye sees, `work` = the screen's work area).
 /// `mirror`: the other half (Yile); otherwise the same place (Yuva). None = ours isn't snapped.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn decide(frame: R, work: R, mirror: bool) -> Option<R> {
     const T: i32 = 12;
     let near = |a: i32, b: i32| (a - b).abs() <= T;
@@ -149,6 +157,241 @@ pub fn spawn_place(hwnd: isize, mirror: bool) -> Option<Place> {
 pub fn spawn_place(_hwnd: isize, _mirror: bool) -> Option<Place> {
     None
 }
+
+/// Where our new window (`own_hwnd`) should go, from the topmost other visible window of this same program
+/// (whoever started us). None: there is none, or it isn't snapped or maximised.
+#[cfg(windows)]
+pub fn sibling_place(own_hwnd: isize, mirror: bool) -> Option<Place> {
+    spawn_place(sibling_window(own_hwnd)?, mirror)
+}
+
+#[cfg(not(windows))]
+pub fn sibling_place(_own_hwnd: isize, _mirror: bool) -> Option<Place> {
+    None
+}
+
+/// The topmost visible, not minimised, top-level window of another process running the same .exe as us.
+#[cfg(windows)]
+fn sibling_window(own_hwnd: isize) -> Option<isize> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(callback: unsafe extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn QueryFullProcessImageNameW(process: isize, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+        fn GetCurrentProcessId() -> u32;
+    }
+    const GW_OWNER: u32 = 4;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    struct Search {
+        own: isize,
+        own_pid: u32,
+        exe: String,
+        found: isize,
+    }
+
+    fn exe_name(path: &str) -> String {
+        path.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase()
+    }
+
+    unsafe extern "system" fn each(hwnd: isize, lparam: isize) -> i32 {
+        // SAFETY: `lparam` is the `Search` below, alive for the whole EnumWindows call.
+        let search = unsafe { &mut *(lparam as *mut Search) };
+        // SAFETY: plain Win32 queries; the buffer and its length match.
+        unsafe {
+            // Dialogs (Settings, Properties...) are owned windows: skip them.
+            if hwnd == search.own || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || GetWindow(hwnd, GW_OWNER) != 0 {
+                return 1;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == search.own_pid {
+                return 1;
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(process);
+            if ok && exe_name(&String::from_utf16_lossy(&buf[..len as usize])) == search.exe {
+                search.found = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+
+    let exe = exe_name(&std::env::current_exe().ok()?.to_string_lossy());
+    // SAFETY: plain Win32 call.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let mut search = Search { own: own_hwnd, own_pid, exe, found: 0 };
+    // Windows lists top-level windows from the top of the stack down: the first match is the topmost.
+    // SAFETY: the callback only touches `search`, which outlives the call.
+    unsafe { EnumWindows(each, &mut search as *mut Search as isize) };
+    (search.found != 0).then_some(search.found)
+}
+
+/// Linux, KDE Plasma (KWin): places our newly opened window from a KWin script, since Wayland apps can't place
+/// themselves. With `tile`, it goes where the topmost other window of the same app (`app_id`) is snapped: the
+/// same place, or the other half with `mirror` (maximised: maximised on that screen). Otherwise, with
+/// `center_share`, it's centred on the active screen, at most that share of the screen in size. Elsewhere
+/// (another desktop, X11) nothing happens. Runs on its own thread.
+#[cfg(target_os = "linux")]
+pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option<f32>) {
+    if !(tile || center_share.is_some()) || std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !desktop.to_uppercase().contains("KDE") {
+        return;
+    }
+    let pid = std::process::id();
+    let script = KWIN_SCRIPT
+        .replace("%PID%", &pid.to_string())
+        .replace("%CLASS%", &app_id.replace(['"', '\\'], ""))
+        .replace("%MIRROR%", if mirror { "true" } else { "false" })
+        .replace("%TILE%", if tile { "true" } else { "false" })
+        .replace("%CENTER%", &center_share.map(|s| s.to_string()).unwrap_or_else(|| "0".into()));
+    let app_id = app_id.to_owned();
+    let _ = std::thread::Builder::new().name("kwin-arrange".into()).spawn(move || {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let name = format!("{app_id}-arrange-{pid}");
+        let file = dir.join(format!("{name}.js"));
+        if std::fs::write(&file, script).is_err() {
+            return;
+        }
+        let dbus = |args: &[&str]| -> Option<String> {
+            let out = std::process::Command::new("dbus-send")
+                .args(["--session", "--print-reply", "--dest=org.kde.KWin"])
+                .args(args)
+                .output()
+                .ok()?;
+            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let unload = || dbus(&["/Scripting", "org.kde.kwin.Scripting.unloadScript", &format!("string:{name}")]);
+        unload();
+        let loaded = dbus(&[
+            "/Scripting",
+            "org.kde.kwin.Scripting.loadScript",
+            &format!("string:{}", file.display()),
+            &format!("string:{name}"),
+        ]);
+        // The reply ends with "int32 <id>".
+        let id = loaded.and_then(|r| r.split_whitespace().last().and_then(|n| n.parse::<i32>().ok()));
+        if let Some(id) = id.filter(|id| *id >= 0) {
+            dbus(&[&format!("/Scripting/Script{id}"), "org.kde.kwin.Script.run"]);
+            // The script waits for our window if KWin hasn't mapped it yet; give it time, then clean up.
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            unload();
+        }
+        let _ = std::fs::remove_file(&file);
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn kwin_arrange(_app_id: &str, _mirror: bool, _tile: bool, _center_share: Option<f32>) {}
+
+/// Run inside KWin (KWin 6 scripting API).
+#[cfg(target_os = "linux")]
+const KWIN_SCRIPT: &str = r#"
+(function () {
+    const PID = %PID%, CLASS = "%CLASS%", MIRROR = %MIRROR%, TILE = %TILE%, CENTER = %CENTER%;
+    const T = 12;
+    const near = (a, b) => Math.abs(a - b) <= T;
+    const isMain = (w) => w.normalWindow && !w.transient && !w.minimized;
+
+    function sibling() {
+        const stack = workspace.stackingOrder;
+        for (let i = stack.length - 1; i >= 0; i--) {
+            const w = stack[i];
+            if (w.pid !== PID && isMain(w) && w.resourceClass === CLASS) return w;
+        }
+        return null;
+    }
+
+    const describe = (w) => {
+        const f = w.frameGeometry;
+        return `${f.x},${f.y} ${f.width}x${f.height} max=${w.maximizeMode} tile=${w.tile ? "yes" : "no"}`;
+    };
+
+    function tileAgainst(me, sib) {
+        const area = workspace.clientArea(KWin.MaximizeArea, sib);
+        const f = sib.frameGeometry;
+        const maximized = sib.maximizeMode === 3
+            || (near(f.x, area.x) && near(f.y, area.y) && near(f.width, area.width) && near(f.height, area.height));
+        if (maximized) {
+            me.frameGeometry = { x: area.x + area.width / 10, y: area.y + area.height / 10, width: area.width * 0.8, height: area.height * 0.8 };
+            me.setMaximize(true, true);
+            return true;
+        }
+        if (!(near(f.y, area.y) && near(f.y + f.height, area.y + area.height))) return false;
+        const left = near(f.x, area.x) && f.x + f.width < area.x + area.width - T;
+        const right = near(f.x + f.width, area.x + area.width) && f.x > area.x + T;
+        let target = null;
+        if ((left || right) && !MIRROR) {
+            target = { x: f.x, y: f.y, width: f.width, height: f.height };
+        } else if (left) {
+            target = { x: f.x + f.width, y: area.y, width: area.x + area.width - (f.x + f.width), height: area.height };
+        } else if (right) {
+            target = { x: area.x, y: area.y, width: f.x - area.x, height: area.height };
+        }
+        if (!target) return false;
+        me.setMaximize(false, false);
+        me.frameGeometry = target;
+        // In the same KWin tile too, so it behaves as tiled (dragging it off gives its old size back).
+        if (!MIRROR && sib.tile) {
+            try { me.tile = sib.tile; } catch (e) {}
+        }
+        return true;
+    }
+
+    function center(me) {
+        const area = workspace.clientArea(KWin.PlacementArea, workspace.activeScreen, workspace.currentDesktop);
+        const f = me.frameGeometry;
+        const w = Math.min(f.width, area.width * CENTER), h = Math.min(f.height, area.height * CENTER);
+        me.frameGeometry = { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
+    }
+
+    // The window may start maximized (it remembers how the last one was left): tiling and centring both still
+    // apply. What was decided goes to the system log (journalctl --user -b | grep arrange).
+    function arrange(me) {
+        const sib = TILE ? sibling() : null;
+        print(`${CLASS}-arrange: new ${describe(me)}; tiling against ${sib ? describe(sib) : "nothing"}`);
+        if (sib && tileAgainst(me, sib)) {
+            print(`${CLASS}-arrange: tiled to ${describe(me)}`);
+            return;
+        }
+        if (CENTER > 0) {
+            if (me.maximizeMode !== 0) me.setMaximize(false, false);
+            center(me);
+            print(`${CLASS}-arrange: centred to ${describe(me)}`);
+        }
+    }
+
+    for (const w of workspace.windowList()) {
+        if (w.pid === PID && isMain(w)) { arrange(w); return; }
+    }
+    // Not shown yet: wait for it.
+    const added = (w) => {
+        if (w.pid === PID && isMain(w)) {
+            workspace.windowAdded.disconnect(added);
+            arrange(w);
+        }
+    };
+    workspace.windowAdded.connect(added);
+})();
+"#;
 
 /// Moves our window to `place` (call once the window exists).
 #[cfg(windows)]

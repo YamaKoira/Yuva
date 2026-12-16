@@ -13,6 +13,27 @@ pub(crate) fn show_detached(
     resizable: bool,
     content: impl FnOnce(&mut egui::Ui),
 ) -> bool {
+    // Wayland can't keep a second window above Yuva (or centre it over Yuva),
+    // so a separate dialog could vanish behind the picture. Inside the window it
+    // always stays on top, opens centred, and can still be moved.
+    #[cfg(target_os = "linux")]
+    {
+        let mut open = true;
+        let center = ctx.content_rect().center();
+        egui::Window::new(title)
+            .id(egui::Id::new(("yuva-dialog", id)))
+            .collapsible(false)
+            .resizable(resizable)
+            .default_size(size)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(center)
+            .constrain(true)
+            .open(&mut open)
+            .show(ctx, content);
+        return !open;
+    }
+
+    #[allow(unreachable_code)]
     let mut builder = ViewportBuilder::default()
         .with_title(title)
         .with_inner_size(size)

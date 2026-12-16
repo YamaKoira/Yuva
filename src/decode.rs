@@ -217,8 +217,80 @@ pub(crate) fn still_frame(path: &Path) -> Result<Vec<AnimationFrame>, BoxError> 
     }])
 }
 
+// ---------------------------------------------------------------------------
+// SVG
+// ---------------------------------------------------------------------------
+
+/// SVG and SVGZ are drawings, not pixels: they're drawn once when opened,
+/// with the longest side at least this big, so zooming in stays sharp...
+const SVG_MIN_SIDE: f32 = 2048.0;
+/// ...and at most this big.
+const SVG_MAX_SIDE: f32 = 4096.0;
+
+pub(crate) fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
+}
+
+/// The system's fonts, for text in SVGs (read once; it takes a moment).
+fn svg_fonts() -> Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut db = resvg::usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            Arc::new(db)
+        })
+        .clone()
+}
+
+/// Draws an SVG (or gzipped SVGZ) to pixels: unpremultiplied RGBA, width, height.
+pub(crate) fn render_svg(path: &Path, max_side: Option<f32>) -> Result<image::RgbaImage, BoxError> {
+    let data = std::fs::read(path)?;
+    let options = resvg::usvg::Options {
+        resources_dir: path.parent().map(Path::to_path_buf),
+        fontdb: svg_fonts(),
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_data(&data, &options)?;
+    let size = tree.size();
+    let longest = size.width().max(size.height()).max(1.0);
+    let target = match max_side {
+        Some(max) => longest.min(max),
+        None => longest.clamp(SVG_MIN_SIDE, SVG_MAX_SIDE),
+    };
+    let scale = target / longest;
+    let width = ((size.width() * scale).round() as u32).max(1);
+    let height = ((size.height() * scale).round() as u32).max(1);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).ok_or("The SVG has no size")?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+
+    // tiny-skia keeps premultiplied pixels; the image crate wants them straight.
+    let mut rgba = pixmap.take();
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for c in &mut px[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    image::RgbaImage::from_raw(width, height, rgba).ok_or_else(|| "Couldn't draw the SVG".into())
+}
+
 pub(crate) fn decode_frames(path: &Path) -> Result<DecodedImage, BoxError> {
     tracing::debug!(path = %path.display(), "Decoding image");
+
+    if is_svg(path) {
+        let picture = image::DynamicImage::ImageRgba8(render_svg(path, None)?);
+        let image = color_image_from_picture(picture);
+        let bytes = image.size[0] * image.size[1] * 4;
+        return Ok(DecodedImage {
+            frames: vec![AnimationFrame { image: Arc::new(image), delay: Duration::from_secs(1) }],
+            bytes,
+        });
+    }
 
     let frames = match sniff_format(path)? {
         image::ImageFormat::Gif => {
@@ -271,6 +343,9 @@ pub(crate) fn decode_frames(path: &Path) -> Result<DecodedImage, BoxError> {
 }
 
 pub(crate) fn load_oriented(path: &Path) -> Result<image::DynamicImage, BoxError> {
+    if is_svg(path) {
+        return Ok(image::DynamicImage::ImageRgba8(render_svg(path, Some(1024.0))?));
+    }
     let mut decoder = open_picture(path)?.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut picture = image::DynamicImage::from_decoder(decoder)?;

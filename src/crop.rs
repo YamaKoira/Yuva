@@ -43,12 +43,14 @@ pub(crate) struct CropBox {
     /// Video: width and height snap to even numbers (yuv420p needs them).
     even: bool,
     drag: Option<CropDrag>,
+    /// Where the box was drawn last frame (screen points), so the video controls can stay out of its way.
+    pub(crate) on_screen: Option<Rect>,
 }
 
 impl CropBox {
     /// A box covering the whole picture.
     pub(crate) fn new(source: [u32; 2], even: bool) -> Self {
-        let mut crop = Self { source, x: 0, y: 0, w: source[0], h: source[1], even, drag: None };
+        let mut crop = Self { source, x: 0, y: 0, w: source[0], h: source[1], even, drag: None, on_screen: None };
         crop.set(0.0, 0.0, source[0] as f32, source[1] as f32);
         crop
     }
@@ -156,6 +158,7 @@ impl CropBox {
             to_screen(Vec2::new(self.x as f32, self.y as f32)),
             to_screen(Vec2::new((self.x + self.w) as f32, (self.y + self.h) as f32)),
         );
+        self.on_screen = Some(screen_box);
 
         if response.drag_started_by(egui::PointerButton::Primary) {
             let press = ctx
@@ -765,6 +768,12 @@ impl Yuva {
         }
 
         if self.image_crop.take().is_some() {
+            ctx.request_repaint();
+            return;
+        }
+
+        if self.files.get(self.current_file).is_some_and(|p| crate::decode::is_svg(p)) {
+            self.set_notice("SVG drawings can't be cropped here", NOTICE_ERROR);
             ctx.request_repaint();
             return;
         }

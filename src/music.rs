@@ -589,7 +589,7 @@ const FOLDER_SONGS: usize = 10_000;
 
 /// Folders become the sound files in them: folder by folder in name order (a
 /// folder's own songs, then its subfolders), so artists and albums keep their
-/// order. Hidden folders, `.yuva` and links are skipped.
+/// order. Hidden folders, `.ycore` and links are skipped.
 pub(crate) fn expand_folders(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut songs = Vec::new();
 

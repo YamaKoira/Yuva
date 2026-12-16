@@ -48,6 +48,11 @@ pub(crate) fn release_stuck_left_button(frame: &eframe::Frame, inside_pos: Pos2,
     }
 }
 
+/// Linux: wl_dnd notices the eaten release itself and tells egui (see
+/// wl_dnd::raw_input_hook).
+#[cfg(target_os = "linux")]
+pub(crate) fn release_stuck_left_button(_frame: &eframe::Frame, _inside_pos: Pos2, _pixels_per_point: f32) {}
+
 // ---------------------------------------------------------------------------
 // Windows: finer timer resolution
 // ---------------------------------------------------------------------------

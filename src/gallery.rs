@@ -1661,7 +1661,7 @@ impl Yuva {
     /// Drag the selected files out of the window (Windows only, like in the
     /// image view). With "Keep video playing while dragging" on, the drag runs
     /// on its own thread; otherwise this blocks until the drop is over.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn start_gallery_drag(
         &mut self,
         ctx: &egui::Context,
@@ -1675,7 +1675,7 @@ impl Yuva {
             return;
         }
 
-        if self.settings.keep_playing_while_dragging {
+        if cfg!(target_os = "linux") || self.settings.keep_playing_while_dragging {
             tracing::debug!(count = paths.len(), "Starting detached file drag from gallery");
 
             drag::set_toggle_mode(self.settings.drag_toggle.drag_mode());
@@ -1758,7 +1758,7 @@ impl Yuva {
     }
 
     /// After a drag out of the folder view (blocking or detached).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn gallery_drag_finished(&mut self, dropped: bool, effect: u32) {
         tracing::debug!(dropped, effect, "Gallery drag finished");
 
@@ -2196,7 +2196,7 @@ impl Yuva {
 
         self.gallery = Some(gallery);
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             if let Some(position) = start_drag_at {
                 let paths = self
@@ -2217,7 +2217,7 @@ impl Yuva {
             }
         }
 
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (&frame, start_drag_at);
         }
