@@ -36,12 +36,16 @@ if not exist "libmpv\libmpv-2.dll" (
     exit /b 1
 )
 
-echo Getting the latest Yut...
-cargo update -p yut
-if errorlevel 1 (
-    echo NOTE: Could not update Yut ^(offline?^), building with the one in Cargo.lock.
+rem The first build has no Yut in Cargo.lock yet: cargo fetches it then by itself.
+findstr /c:"name = \"yut\"" Cargo.lock >nul 2>&1
+if not errorlevel 1 (
+    echo Getting the latest Yut...
+    cargo update -p yut
+    if errorlevel 1 (
+        echo NOTE: Could not update Yut ^(offline?^), building with the one in Cargo.lock.
+    )
+    echo.
 )
-echo.
 
 echo Building release version...
 echo.

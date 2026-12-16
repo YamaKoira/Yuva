@@ -45,11 +45,14 @@ if ! have_libmpv; then
     exit 1
 fi
 
-echo "Getting the latest Yut..."
-if ! cargo update -p yut; then
-    echo "NOTE: Could not update Yut (offline?), building with the one in Cargo.lock."
+# The first build has no Yut in Cargo.lock yet: cargo fetches it then by itself.
+if grep -q '^name = "yut"$' Cargo.lock 2>/dev/null; then
+    echo "Getting the latest Yut..."
+    if ! cargo update -p yut; then
+        echo "NOTE: Could not update Yut (offline?), building with the one in Cargo.lock."
+    fi
+    echo
 fi
-echo
 
 echo "Building (fast profile: thin LTO, quicker to build)..."
 echo

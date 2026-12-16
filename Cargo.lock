@@ -6302,8 +6302,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yut"
+version = "0.5.3"
+source = "git+https://github.com/YamaKoira/Yut?branch=main#d118b7f698e3898feb5f171ebf915d49ba1389cc"
+dependencies = [
+ "trash",
+]
+
+[[package]]
 name = "yuva"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "chrono",
  "drag",
@@ -6329,6 +6337,7 @@ dependencies = [
  "trash",
  "ttf-parser",
  "wayland-client",
+ "yut",
 ]
 
 [[package]]
