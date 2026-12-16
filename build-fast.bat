@@ -36,6 +36,13 @@ if not exist "libmpv\libmpv-2.dll" (
     exit /b 1
 )
 
+echo Getting the latest Yut...
+cargo update -p yut
+if errorlevel 1 (
+    echo NOTE: Could not update Yut ^(offline?^), building with the one in Cargo.lock.
+)
+echo.
+
 echo Building (fast profile: thin LTO, quicker to build)...
 echo.
 

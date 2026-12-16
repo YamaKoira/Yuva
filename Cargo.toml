@@ -39,9 +39,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Song tags (title, artist, album, length) and cover pictures for Music mode.
 lofty = "0.26"
-# Yut, the clip cutter behind the Editor, compiled in as a library. Expects the
-# Yut repo next to this one (GitHub/Yut beside GitHub/Yuva).
-yut = { path = "../Yut" }
+# Yut, the clip cutter behind the Editor, compiled in as a library straight from
+# its GitHub repo. Cargo.lock pins the commit; the build scripts run
+# `cargo update -p yut` first so a build always gets the latest Yut.
+# To build against a local copy of Yut instead, see the end of this file.
+yut = { git = "https://github.com/YamaKoira/Yut", branch = "main" }
 # Reads the saved settings before the window opens (eframe keeps them as RON; same version as eframe's).
 ron = "0.12"
 
@@ -102,3 +104,9 @@ libmpv2 = { path = "vendor/libmpv2" }
 # smithay-clipboard from making a data device of its own, which would
 # otherwise get every drop instead of Yuva (KWin only uses the first one).
 egui-winit = { path = "vendor/egui-winit" }
+
+# Working on Yut and Yuva together? Uncomment these two lines to use the Yut
+# folder next to this one (GitHub/Yut beside GitHub/Yuva) instead of GitHub,
+# so Yut changes show up in Yuva without pushing them first.
+# [patch."https://github.com/YamaKoira/Yut"]
+# yut = { path = "../Yut" }

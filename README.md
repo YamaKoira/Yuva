@@ -227,12 +227,9 @@ Settings are saved through eframe's persistence support. Logs are written to `%L
 
 ## Building from source
 
-Yuva uses Rust 2024 edition. Yut is pulled in from a clone of the [Yut](https://github.com/YamaKoira/Yut) repo next to this one, so clone both into the same folder first:
+Yuva uses Rust 2024 edition. [Yut](https://github.com/YamaKoira/Yut) (the Editor's clip cutter) is a library that Cargo downloads from its GitHub repo by itself, so there is nothing extra to clone. The build scripts run `cargo update -p yut` first, so every build uses the latest Yut; with plain `cargo build`, run that yourself to pick up Yut changes (Cargo.lock keeps the version it got last).
 
-```powershell
-git clone https://github.com/YamaKoira/Yut
-git clone https://github.com/YamaKoira/Yuva
-```
+Working on Yut at the same time? Clone it next to Yuva (`GitHub/Yut` beside `GitHub/Yuva`) and uncomment the `[patch]` lines at the end of `Cargo.toml`: Yuva then builds against your local Yut, unpushed changes included.
 
 To build a release executable with Cargo:
 

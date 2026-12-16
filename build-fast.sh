@@ -45,6 +45,12 @@ if ! have_libmpv; then
     exit 1
 fi
 
+echo "Getting the latest Yut..."
+if ! cargo update -p yut; then
+    echo "NOTE: Could not update Yut (offline?), building with the one in Cargo.lock."
+fi
+echo
+
 echo "Building (fast profile: thin LTO, quicker to build)..."
 echo
 
