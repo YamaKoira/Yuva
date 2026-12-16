@@ -65,9 +65,9 @@ impl CropBox {
         self.x == 0 && self.y == 0 && self.w + slack >= self.source[0] && self.h + slack >= self.source[1]
     }
 
-    /// `WxH+X+Y`, the way Yut reads it.
-    pub(crate) fn yut_arg(&self) -> String {
-        format!("{}x{}+{}+{}", self.w, self.h, self.x, self.y)
+    /// The box as a Yut crop (top-left corner given).
+    pub(crate) fn yut_crop(&self) -> yut::Crop {
+        yut::Crop { w: self.w, h: self.h, pos: Some((self.x, self.y)) }
     }
 
     /// Set the box from picture coordinates: rounded, kept inside the picture,
@@ -666,7 +666,7 @@ mod tests {
         crop.set(10.4, 20.6, 33.0, 41.0);
         assert_eq!((crop.x, crop.y, crop.w, crop.h), (10, 21, 33, 41));
         assert!(!crop.is_full());
-        assert_eq!(crop.yut_arg(), "33x41+10+21");
+        assert_eq!(crop.yut_crop().arg(), "33x41+10+21");
     }
 
     #[test]

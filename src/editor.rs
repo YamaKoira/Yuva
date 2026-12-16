@@ -1,19 +1,16 @@
-//! The Editor window: cut a clip out of the video on screen with Yut, a
-//! separate command line tool (https://github.com/YamaKoira/Yut).
+//! The Editor window: cut a clip out of the video on screen with Yut
+//! (https://github.com/YamaKoira/Yut), which is compiled into Yuva as a
+//! library. It needs ffmpeg (the one set in Settings, or on PATH).
 //!
 //! The start and end are chosen on the video seek bar (drag the two handles,
 //! or press [ and ] at the playhead). The options and the progress live in a
-//! floating window. Yuva does not contain Yut: it runs the `yut` program you
-//! point it at in Settings (or find on PATH / next to yuva.exe).
+//! floating window.
 
 #[allow(unused_imports)]
 use super::*;
 
-use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
 use std::time::Instant;
 
 /// The shortest clip the handles can make, in seconds.
@@ -71,6 +68,15 @@ impl EditFormat {
             EditFormat::Ogg => Some("ogg"),
             EditFormat::Wav => Some("wav"),
         }
+    }
+
+    /// As Yut's own format (None: keep the video's format).
+    fn yut(self) -> Option<yut::Format> {
+        self.arg().and_then(yut::Format::from_name)
+    }
+
+    fn audio_only(self) -> bool {
+        self.yut().is_some_and(yut::Format::is_audio)
     }
 
     fn label(self) -> &'static str {
@@ -148,16 +154,17 @@ enum JobEvent {
     Line(String),
     /// An ffmpeg progress line, with the time it has reached in seconds.
     Stats { text: String, seconds: Option<f64> },
-    Finished(Result<(), String>),
+    /// The finished file, or what went wrong.
+    Finished(Result<PathBuf, String>),
 }
 
 struct EditorJob {
     rx: Receiver<JobEvent>,
-    pid: Arc<AtomicU32>,
-    cancelled: Arc<AtomicBool>,
+    cancel: yut::Cancel,
     source: PathBuf,
     remove: EditRemove,
     copy: bool,
+    open: bool,
     /// Length of the clip being cut, in seconds.
     length: f64,
     /// How far ffmpeg has got in the current pass, in seconds.
@@ -314,10 +321,10 @@ impl EditorState {
         self.time_error = None;
     }
 
-    /// The arguments for `yut`. Removing the original (d / dd) is left out on
-    /// purpose: Yuva does that itself after a successful cut, because it has
-    /// the video open.
-    fn args(&self, input: &Path) -> Result<Vec<String>, String> {
+    /// The Yut job. Removing the original (d / dd) and opening the result are
+    /// left out on purpose: Yuva does those itself after a successful cut,
+    /// because it has the video open.
+    fn job(&self, input: &Path) -> Result<yut::Job, String> {
         let (Some(start), Some(end)) = (self.start, self.end) else {
             return Err("Set a start and an end first".to_owned());
         };
@@ -326,65 +333,40 @@ impl EditorState {
             return Err("The end must come after the start".to_owned());
         }
 
-        let mut args = vec![
-            input.to_string_lossy().into_owned(),
-            clip_time(start),
-            clip_time(end),
-        ];
-
-        if self.dc {
-            args.push("dc".to_owned());
-        }
-
-        if self.new_folder {
-            args.push("n".to_owned());
-        }
-
-        if self.open_when_done {
-            args.push("o".to_owned());
-        }
-
-        if let Some(format) = self.format.arg() {
-            args.push(format.to_owned());
-        }
-
-        if self.h265 && self.format.allows_h265() {
-            args.push("h265".to_owned());
-        }
-
-        let audio_only = matches!(
-            self.format,
-            EditFormat::Opus | EditFormat::Flac | EditFormat::Mp3 | EditFormat::M4a | EditFormat::Ogg | EditFormat::Wav
-        );
-
-        if let Some(crop) = self.active_crop().filter(|_| !audio_only) {
-            args.push("c".to_owned());
-            args.push(crop.yut_arg());
-        }
-
+        let audio_only = self.format.audio_only();
         // Muting wins over copying the audio (there's none left to copy); an audio-only format can't be muted.
-        if self.mute && !audio_only {
-            args.push("m".to_owned());
-        } else if self.audio_copy {
-            args.push("ac".to_owned());
-        }
+        let mute = self.mute && !audio_only;
 
-        Ok(args)
+        Ok(yut::Job {
+            range: Some((start, end)),
+            dc: self.dc,
+            new_folder: self.new_folder,
+            format: self.format.yut(),
+            codec: (self.h265 && self.format.allows_h265()).then_some(yut::VideoCodec::H265),
+            crop: self.active_crop().filter(|_| !audio_only).map(CropBox::yut_crop),
+            audio_copy: self.audio_copy && !mute,
+            mute,
+            ..yut::Job::new(input)
+        })
     }
 
-    /// What the command looks like, for the window.
+    /// What the same cut looks like as a `yut` command, for the window.
     fn command_line(&self, input: &Path) -> String {
-        match self.args(input) {
-            Ok(args) => {
+        match self.job(input) {
+            Ok(job) => {
                 let name = input
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let mut text = format!("yut \"{name}\"");
 
-                for arg in args.iter().skip(1) {
+                for arg in job.args() {
                     text.push(' ');
-                    text.push_str(arg);
+                    text.push_str(&arg);
+                }
+
+                if self.open_when_done {
+                    text.push_str(" o");
                 }
 
                 text
@@ -398,104 +380,30 @@ impl EditorState {
 // Times
 // ---------------------------------------------------------------------------
 
-/// `0:36.500`, or `1:23:45.000` for long videos (Yut reads both).
+/// `0:36.500`, or `1:23:45.000` for long videos (Yut reads both back exactly).
 fn clip_time(seconds: f64) -> String {
-    let total_ms = (seconds.max(0.0) * 1000.0).round() as u64;
-    let hours = total_ms / 3_600_000;
-    let minutes = (total_ms / 60_000) % 60;
-    let secs = (total_ms % 60_000) as f64 / 1000.0;
-
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{secs:06.3}")
-    } else {
-        format!("{minutes}:{secs:06.3}")
-    }
+    yut::timecode::clock(seconds)
 }
 
 /// Reads times the way Yut does: `036` = 0:36, `1036` = 10:36, `12345` =
 /// 1:23:45, `036.5`, `10:36`, `1:23.5`. Seconds or minutes of 60 and up are
 /// microwave time.
 fn parse_time(text: &str) -> Result<f64, String> {
-    let text = text.trim();
-    let bad = || format!("\"{text}\" is not a valid time");
-    let microwave = || "Microwave time. Seconds and minutes stop at 59.".to_owned();
-
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return Err("Type a time like 1:23.5 or 123".to_owned());
     }
 
-    if text.contains(':') {
-        let parts: Vec<&str> = text.split(':').collect();
-
-        if parts.len() > 3 {
-            return Err(bad());
-        }
-
-        let secs: f64 = parts[parts.len() - 1].parse().map_err(|_| bad())?;
-        let mins: u64 = parts[parts.len() - 2].parse().map_err(|_| bad())?;
-        let hours: u64 = if parts.len() == 3 {
-            parts[0].parse().map_err(|_| bad())?
+    yut::timecode::parse(text).map_err(|error| {
+        if error.is::<yut::timecode::Microwave>() {
+            format!("{error} (seconds and minutes stop at 59)")
         } else {
-            0
-        };
-
-        if !(0.0..60.0).contains(&secs) || mins >= 60 {
-            return Err(microwave());
+            error.to_string()
         }
-
-        return Ok((hours * 3600 + mins * 60) as f64 + secs);
-    }
-
-    let (int_part, frac_part) = match text.split_once('.') {
-        Some((int_part, frac_part)) => (int_part, Some(frac_part)),
-        None => (text, None),
-    };
-
-    if int_part.is_empty() || int_part.len() > 6 || !int_part.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(bad());
-    }
-
-    let (rest, ss) = if int_part.len() <= 2 {
-        ("", int_part)
-    } else {
-        int_part.split_at(int_part.len() - 2)
-    };
-
-    let (hh, mm) = match rest.len() {
-        0 => ("", ""),
-        1 | 2 => ("", rest),
-        _ => rest.split_at(rest.len() - 2),
-    };
-
-    let number = |digits: &str| -> Result<u64, String> {
-        if digits.is_empty() {
-            Ok(0)
-        } else {
-            digits.parse().map_err(|_| bad())
-        }
-    };
-
-    let (ss, mm, hh) = (number(ss)?, number(mm)?, number(hh)?);
-
-    if ss >= 60 || mm >= 60 {
-        return Err(microwave());
-    }
-
-    let mut total = (hh * 3600 + mm * 60 + ss) as f64;
-
-    if let Some(fraction) = frac_part {
-        if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(bad());
-        }
-
-        total += format!("0.{fraction}").parse::<f64>().map_err(|_| bad())?;
-    }
-
-    Ok(total)
+    })
 }
 
 // ---------------------------------------------------------------------------
-// Finding Yut
+// Finding ffmpeg
 // ---------------------------------------------------------------------------
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
@@ -523,230 +431,45 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Where Yut is: the configured path, else next to yuva, else on PATH.
-pub(crate) fn locate_yut(configured: &str) -> Option<PathBuf> {
-    let configured = configured.trim();
-
-    if !configured.is_empty() {
-        let path = PathBuf::from(configured);
-
-        if path.is_file() {
-            return Some(path);
-        }
-
-        // A bare program name is looked up on PATH.
-        if !configured.contains(['/', '\\']) {
-            return find_on_path(configured);
-        }
-
-        return None;
-    }
-
-    let name = if cfg!(windows) { "yut.exe" } else { "yut" };
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(folder) = exe.parent() {
-            let local = folder.join(name);
-
-            if local.is_file() {
-                return Some(local);
-            }
-        }
-    }
-
-    find_on_path(name)
-}
-
-/// The folder ffmpeg is in, if we know one (Yut finds ffmpeg on PATH, so this
-/// folder is put in front of PATH for it).
-fn ffmpeg_folder(configured: &str) -> Option<PathBuf> {
+/// The ffmpeg the Editor will use (the Settings one, next to yuva, or on
+/// PATH), if it is really there.
+pub(crate) fn locate_ffmpeg(configured: &str) -> Option<PathBuf> {
     let found = find_ffmpeg(configured);
+    let path = PathBuf::from(&found);
 
-    Path::new(&found)
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map(Path::to_path_buf)
+    if path.is_file() {
+        return Some(path);
+    }
+
+    // A bare program name is looked up on PATH.
+    if !found.contains(['/', '\\']) {
+        return find_on_path(&found);
+    }
+
+    None
 }
 
 // ---------------------------------------------------------------------------
 // Running Yut
 // ---------------------------------------------------------------------------
 
-/// ffmpeg prints `time=00:00:12.34` while it works.
-fn stats_time(text: &str) -> Option<f64> {
-    let rest = text.split("time=").nth(1)?;
-    let token = rest.split_whitespace().next()?;
-    let mut total = 0.0;
-
-    for part in token.split(':') {
-        total = total * 60.0 + part.parse::<f64>().ok()?;
-    }
-
-    Some(total)
-}
-
-fn send_line(tx: &Sender<JobEvent>, text: &str) {
-    let text = text.trim();
-
-    if text.is_empty() {
-        return;
-    }
-
-    let is_stats = text.contains("time=") && (text.contains("bitrate=") || text.contains("speed="));
-
-    let event = if is_stats {
-        JobEvent::Stats {
-            text: text.to_owned(),
-            seconds: stats_time(text),
-        }
-    } else {
-        JobEvent::Line(text.to_owned())
-    };
-
-    let _ = tx.send(event);
-}
-
-/// Reads lines from a pipe. ffmpeg ends its progress lines with a carriage
-/// return, so both \r and \n end a line.
-fn read_output<R: Read>(mut reader: R, tx: Sender<JobEvent>, ctx: egui::Context) {
-    let mut chunk = [0u8; 4096];
-    let mut line: Vec<u8> = Vec::new();
-
-    loop {
-        let count = match reader.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(count) => count,
+/// Runs the job on its own thread (Yut is built in), passing what it reports
+/// on to the window.
+fn run_job(job: yut::Job, tools: yut::Tools, cancel: yut::Cancel, tx: Sender<JobEvent>, ctx: egui::Context) {
+    let mut report = |event: yut::Event| {
+        let event = match event {
+            yut::Event::Info(text) | yut::Event::Ffmpeg(text) => JobEvent::Line(text),
+            yut::Event::Warning(text) => JobEvent::Line(format!("Warning: {text}")),
+            yut::Event::Created(path) => JobEvent::Line(format!("Created: {}", path.display())),
+            yut::Event::Progress { text, seconds } => JobEvent::Stats { text, seconds },
         };
 
-        for &byte in &chunk[..count] {
-            if byte == b'\r' || byte == b'\n' {
-                if !line.is_empty() {
-                    send_line(&tx, &String::from_utf8_lossy(&line));
-                    line.clear();
-                }
-            } else {
-                line.push(byte);
-            }
-        }
-
+        let _ = tx.send(event);
         ctx.request_repaint();
-    }
-
-    if !line.is_empty() {
-        send_line(&tx, &String::from_utf8_lossy(&line));
-    }
-}
-
-fn kill_process_tree(pid: u32) {
-    if pid == 0 {
-        return;
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-
-        // /T: the whole tree, so ffmpeg goes down with Yut.
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(0x0800_0000)
-            .spawn();
-    }
-
-    #[cfg(unix)]
-    {
-        // Yut was started as its own process group, so this reaches ffmpeg too.
-        let _ = Command::new("kill")
-            .args(["-TERM", "--", &format!("-{pid}")])
-            .spawn();
-    }
-}
-
-fn run_yut(
-    program: PathBuf,
-    args: Vec<String>,
-    ffmpeg_dir: Option<PathBuf>,
-    pid: Arc<AtomicU32>,
-    cancelled: Arc<AtomicBool>,
-    tx: Sender<JobEvent>,
-    ctx: egui::Context,
-) {
-    let mut command = Command::new(&program);
-    command
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    if let Some(folder) = ffmpeg_dir {
-        let mut paths = vec![folder];
-
-        if let Some(existing) = std::env::var_os("PATH") {
-            paths.extend(std::env::split_paths(&existing));
-        }
-
-        if let Ok(joined) = std::env::join_paths(paths) {
-            command.env("PATH", joined);
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-
-        // CREATE_NO_WINDOW: no console window flashing up.
-        command.creation_flags(0x0800_0000);
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-
-        command.process_group(0);
-    }
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = tx.send(JobEvent::Finished(Err(format!(
-                "Could not start Yut: {error}"
-            ))));
-            ctx.request_repaint();
-            return;
-        }
     };
 
-    pid.store(child.id(), Ordering::Relaxed);
-
-    let mut readers = Vec::new();
-
-    if let Some(stdout) = child.stdout.take() {
-        let (tx, ctx) = (tx.clone(), ctx.clone());
-        readers.push(std::thread::spawn(move || read_output(stdout, tx, ctx)));
-    }
-
-    if let Some(stderr) = child.stderr.take() {
-        let (tx, ctx) = (tx.clone(), ctx.clone());
-        readers.push(std::thread::spawn(move || read_output(stderr, tx, ctx)));
-    }
-
-    let status = child.wait();
-
-    for reader in readers {
-        let _ = reader.join();
-    }
-
-    pid.store(0, Ordering::Relaxed);
-
-    let result = if cancelled.load(Ordering::Relaxed) {
-        Err("Cancelled".to_owned())
-    } else {
-        match status {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!("Yut failed ({status})")),
-            Err(error) => Err(error.to_string()),
-        }
-    };
+    let result = yut::run(&job, &mut yut::Env::new(&tools, &mut report).with_cancel(&cancel))
+        .map_err(|error| error.to_string());
 
     let _ = tx.send(JobEvent::Finished(result));
     ctx.request_repaint();
@@ -961,14 +684,14 @@ impl Yuva {
             return;
         };
 
-        let Some(program) = locate_yut(&self.settings.yut_path) else {
-            self.set_notice("Yut not found: set its path in Settings", NOTICE_ERROR);
+        let Some(ffmpeg) = locate_ffmpeg(&self.settings.ffmpeg_path) else {
+            self.set_notice("ffmpeg not found: set its path in Settings", NOTICE_ERROR);
             self.open_settings(SettingsTab::General);
             return;
         };
 
-        let args = match self.editor.args(&source) {
-            Ok(args) => args,
+        let job = match self.editor.job(&source) {
+            Ok(job) => job,
             Err(error) => {
                 self.editor.time_error = Some(error);
                 return;
@@ -980,37 +703,24 @@ impl Yuva {
             self.editor.end.unwrap_or(0.0),
         );
         let command_line = self.editor.command_line(&source);
-        let ffmpeg_dir = ffmpeg_folder(&self.settings.ffmpeg_path);
+        let tools = yut::Tools::with_ffmpeg(ffmpeg);
 
-        tracing::info!(command = %command_line, "Starting Yut");
+        tracing::info!(command = %command_line, ffmpeg = %tools.ffmpeg.display(), "Starting Yut");
 
         let (tx, rx) = mpsc::channel();
-        let pid = Arc::new(AtomicU32::new(0));
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel = yut::Cancel::new();
+        let (thread_cancel, thread_ctx) = (cancel.clone(), ctx.clone());
 
-        let (thread_pid, thread_cancelled, thread_ctx) =
-            (Arc::clone(&pid), Arc::clone(&cancelled), ctx.clone());
-
-        std::thread::spawn(move || {
-            run_yut(
-                program,
-                args,
-                ffmpeg_dir,
-                thread_pid,
-                thread_cancelled,
-                tx,
-                thread_ctx,
-            );
-        });
+        std::thread::spawn(move || run_job(job, tools, thread_cancel, tx, thread_ctx));
 
         self.editor.time_error = None;
         self.editor.job = Some(EditorJob {
             rx,
-            pid,
-            cancelled,
+            cancel,
             source,
             remove: self.editor.remove,
             copy: self.editor.copy_result,
+            open: self.editor.open_when_done,
             length: (end - start).max(MIN_CLIP),
             progress: 0.0,
             stats: String::new(),
@@ -1055,13 +765,7 @@ impl Yuva {
 
             loop {
                 match job.rx.try_recv() {
-                    Ok(JobEvent::Line(text)) => {
-                        if let Some(path) = text.strip_prefix("Created: ") {
-                            job.created = Some(PathBuf::from(path.trim()));
-                        }
-
-                        job.push_log(text);
-                    }
+                    Ok(JobEvent::Line(text)) => job.push_log(text),
                     Ok(JobEvent::Stats { text, seconds }) => {
                         job.stats = text;
 
@@ -1085,6 +789,10 @@ impl Yuva {
                 return;
             };
 
+            let outcome = outcome.map(|finished| {
+                job.created = Some(finished);
+            });
+
             job.done = Some(outcome.clone());
 
             if outcome.is_ok() {
@@ -1101,12 +809,13 @@ impl Yuva {
                 job.source.clone(),
                 job.remove,
                 job.copy,
+                job.open,
                 job.created.clone(),
                 outcome,
             )
         };
 
-        let (source, remove, copy, created, result) = outcome;
+        let (source, remove, copy, open, created, result) = outcome;
 
         match result {
             Ok(()) => {
@@ -1126,10 +835,15 @@ impl Yuva {
                 self.refresh_files(ctx, false);
                 self.set_notice(format!("Cut: {name}"), NOTICE_SHORT);
 
-                // The last file Yut created is the finished one: the cut, or
-                // with dc the Discord-sized copy.
-                if copy {
-                    if let Some(path) = created.filter(|path| path.is_file()) {
+                // The finished file: the cut, or with dc the Discord-sized copy.
+                if let Some(path) = created.filter(|path| path.is_file()) {
+                    if open {
+                        if let Err(error) = yut::open::open(&path) {
+                            tracing::error!(error = %error, "Could not open the result");
+                        }
+                    }
+
+                    if copy {
                         self.start_clipboard_copy(ctx, path);
                     }
                 }
@@ -1204,7 +918,7 @@ impl Yuva {
             }
         }
 
-        let yut = locate_yut(&self.settings.yut_path);
+        let ffmpeg = locate_ffmpeg(&self.settings.ffmpeg_path);
         let mut open = true;
         let mut run = false;
         let mut cancel = false;
@@ -1342,10 +1056,7 @@ impl Yuva {
                     editor.format.allows_h265(),
                     egui::Checkbox::new(&mut editor.h265, "H.265 instead of H.264"),
                 );
-                let audio_only_format = matches!(
-                    editor.format,
-                    EditFormat::Opus | EditFormat::Flac | EditFormat::Mp3 | EditFormat::M4a | EditFormat::Ogg | EditFormat::Wav
-                );
+                let audio_only_format = editor.format.audio_only();
                 ui.add_enabled(!audio_only_format, egui::Checkbox::new(&mut editor.mute, "Mute (leave the sound out)"))
                     .on_hover_text("The clip gets no sound track at all")
                     .on_disabled_hover_text("Sound-only formats can't be muted");
@@ -1380,12 +1091,12 @@ impl Yuva {
                         if ui.button("Cancel").clicked() {
                             cancel = true;
                         }
-                    } else if ui.add_enabled(yut.is_some(), egui::Button::new("Cut")).clicked() {
+                    } else if ui.add_enabled(ffmpeg.is_some(), egui::Button::new("Cut")).clicked() {
                         run = true;
                     }
 
-                    if yut.is_none() {
-                        ui.small("Yut not found: set its path in Settings.");
+                    if ffmpeg.is_none() {
+                        ui.small("ffmpeg not found: set its path in Settings.");
                     }
                 });
 
@@ -1453,8 +1164,7 @@ impl Yuva {
 
         if cancel {
             if let Some(job) = self.editor.job.as_ref() {
-                job.cancelled.store(true, Ordering::Relaxed);
-                kill_process_tree(job.pid.load(Ordering::Relaxed));
+                job.cancel.cancel();
             }
         }
 
@@ -1483,8 +1193,9 @@ mod crop_arg_tests {
         let path = Path::new("clip.mp4");
 
         // Audio copy is on by default; no crop yet.
-        let args = editor.args(path).unwrap();
-        assert_eq!(&args[3..], ["ac"]);
+        let job = editor.job(path).unwrap();
+        assert_eq!(job.range, Some((35.0, 55.0)));
+        assert!(job.audio_copy && job.crop.is_none() && !job.mute);
 
         let mut crop = CropBox::new([1920, 1080], true);
         crop.x = 120;
@@ -1493,24 +1204,32 @@ mod crop_arg_tests {
         crop.h = 450;
         editor.crop = Some(crop);
         // Crop box set but "Crop the video" off: not passed.
-        assert!(!editor.args(path).unwrap().contains(&"c".to_owned()));
+        assert!(editor.job(path).unwrap().crop.is_none());
 
         // Mute replaces ac; with a sound-only format it isn't passed.
         editor.mute = true;
-        let args = editor.args(path).unwrap();
-        assert!(args.contains(&"m".to_owned()) && !args.contains(&"ac".to_owned()));
+        let job = editor.job(path).unwrap();
+        assert!(job.mute && !job.audio_copy);
         editor.format = EditFormat::Mp3;
-        let args = editor.args(path).unwrap();
-        assert!(!args.contains(&"m".to_owned()) && args.contains(&"ac".to_owned()));
+        let job = editor.job(path).unwrap();
+        assert!(!job.mute && job.audio_copy && job.format == Some(yut::Format::Mp3));
         editor.format = EditFormat::Same;
         editor.mute = false;
 
         editor.crop_enabled = true;
-        let args = editor.args(path).unwrap();
-        assert!(args.windows(2).any(|w| w[0] == "c" && w[1] == "470x450+120+40"));
+        let job = editor.job(path).unwrap();
+        assert_eq!(job.crop.map(|crop| crop.arg()).as_deref(), Some("470x450+120+40"));
+        assert!(editor.command_line(path).contains("c 470x450+120+40 ac"));
 
         // A box over the whole video means no crop at all.
         editor.crop = Some(CropBox::new([1920, 1080], true));
-        assert!(!editor.args(path).unwrap().contains(&"c".to_owned()));
+        assert!(editor.job(path).unwrap().crop.is_none());
+    }
+
+    #[test]
+    fn every_format_is_known_to_yut() {
+        for format in EditFormat::ALL {
+            assert_eq!(format.yut().is_some(), format != EditFormat::Same);
+        }
     }
 }

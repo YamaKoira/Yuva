@@ -107,10 +107,8 @@ pub(crate) struct Settings {
     pub(crate) video_extra_options: String,
     /// ffmpeg for video and animation conversions (empty: PATH, or next to yuva.exe).
     pub(crate) ffmpeg_path: String,
-    /// Allow Yut (a separate clip cutter): adds the Editor to the video view.
+    /// Allow Yut (the built-in clip cutter): adds the Editor to the video view.
     pub(crate) yut_enabled: bool,
-    /// Yut program (empty: PATH, or next to yuva.exe).
-    pub(crate) yut_path: String,
     /// The Editor's options, remembered between runs.
     pub(crate) yut_options: EditorOptions,
     /// Mipmaps for images, so large pictures look smooth when zoomed out.
@@ -183,7 +181,6 @@ impl Default for Settings {
             video_extra_options: String::new(),
             ffmpeg_path: String::new(),
             yut_enabled: false,
-            yut_path: String::new(),
             yut_options: EditorOptions::default(),
             smooth_downscaling: true,
             hq_downscaling: true,
@@ -222,7 +219,6 @@ pub(crate) enum PickTarget {
     ImageEditor,
     VideoEditor,
     Ffmpeg,
-    Yut,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

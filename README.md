@@ -39,7 +39,7 @@ For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.co
 - **Started without a file**, Yuva opens the folder view, at your home folder, a folder you choose, or wherever it was last (Settings > General > Started without a file).
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off.
 - **Music mode.** Started with sound files (from Yile, or "Open with" Yuva in Explorer), Yuva becomes a music player: cover art, title / artist / album, seek bar, shuffle, repeat and volume, with a queue you can reorder. Sound files can also be listed in the folder view and play like videos (Settings > Video > Include audio files).
-- **Optional clip cutting.** Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line video cutter: an Editor window turns the video seek bar into a start/end selector. Yuva works fully without it (see below).
+- **Clip cutting.** [Yut](https://github.com/YamaKoira/Yut), a video cutter, is built in: an Editor window turns the video seek bar into a start/end selector. It is off until you allow it in Settings (see below).
 
 ## Supported image formats
 
@@ -155,14 +155,14 @@ Start Yuva with one or more sound files (MP3, FLAC, WAV, OGG, Opus, M4A, AAC, WM
 
 Sound files clicked in Yuva's own folder view are a different thing: with **Settings > Video > Include audio files** on, they are listed there (cover art as their thumbnail) and simply play like videos.
 
-## Optional: cutting clips with Yut
+## Cutting clips with Yut
 
-Yuva optionally depends on [Yut](https://github.com/YamaKoira/Yut), a separate command line tool that cuts video clips (and can make a Discord-sized copy). Yuva does not include Yut and works fully without it; when you allow it, Yuva only runs the `yut` program for you.
+[Yut](https://github.com/YamaKoira/Yut) cuts video clips (and can make a Discord-sized copy). It is compiled into Yuva as a library, so there is no separate program to install; it only needs ffmpeg (and ffprobe, which comes with it).
 
-1. Put `yut` (`yut.exe` on Windows) where Yuva can find it: on your `PATH`, next to `yuva.exe`, or anywhere you like.
-2. In Settings, tick **Allow Yut**. If Yut is not on your `PATH` or next to Yuva, enter its path too; the settings page says whether it was found. Yut needs ffmpeg, which can be set in the same page.
+1. Make sure ffmpeg is on your `PATH`, next to `yuva.exe`, or set in Settings.
+2. In Settings, tick **Allow Yut**.
 3. Open a video and click **Editor** (or press **E**). Drag the two handles on the seek bar to choose the start and end, or press **[** and **]** at the playhead. The floating Editor window also has start/end fields, a format choice, H.265, the Discord-sized copy, a `cut` folder, opening the result, copying the result to the clipboard, what to do with the original, a progress bar and Yut's output.
-4. To crop the video, tick **Crop the video** in the Editor (or press **C**) and draw the box on the video. Sizes snap to even numbers. **Copy the audio as it is** is on by default (needs Yut 0.5.1 or newer for both).
+4. To crop the video, tick **Crop the video** in the Editor (or press **C**) and draw the box on the video. Sizes snap to even numbers. **Copy the audio as it is** is on by default.
 
 The Editor remembers its options between runs (permanent delete is never remembered).
 
@@ -221,13 +221,20 @@ Open Settings with **S**. Available options include:
 - Image editor path and video editor path.
 - Whether navigation wraps around at the beginning and end of the folder.
 - Video options: show videos, include audio files, looping, startup mute, volume, click-to-pause and hardware decoding.
-- Optional Yut integration (Allow Yut and its path) and the right-click copy/move toggle while dragging (Windows).
+- Allow Yut (the Editor) and the right-click copy/move toggle while dragging (Windows).
 
 Settings are saved through eframe's persistence support. Logs are written to `%LOCALAPPDATA%\Yuva\logs` on Windows when logging can be initialized.
 
 ## Building from source
 
-Yuva uses Rust 2024 edition. To build a release executable with Cargo:
+Yuva uses Rust 2024 edition. Yut is pulled in from a clone of the [Yut](https://github.com/YamaKoira/Yut) repo next to this one, so clone both into the same folder first:
+
+```powershell
+git clone https://github.com/YamaKoira/Yut
+git clone https://github.com/YamaKoira/Yuva
+```
+
+To build a release executable with Cargo:
 
 ```powershell
 cargo build --release
