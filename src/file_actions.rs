@@ -190,6 +190,8 @@ impl Yuva {
             label: format!("Converting to {extension}..."),
             progress,
             started: Instant::now(),
+            done_word: "Converted",
+            copy_result: false,
         });
         ctx.request_repaint();
     }
@@ -205,13 +207,19 @@ impl Yuva {
             Err(TryRecvError::Disconnected) => Err("Conversion thread stopped".to_owned()),
         };
 
-        self.convert_task = None;
+        let Some(task) = self.convert_task.take() else {
+            return;
+        };
 
         match outcome {
             Ok(output) => {
                 tracing::info!(output = %output.display(), "Conversion finished");
                 self.refresh_files(ctx, false);
-                self.set_notice(format!("Converted: {}", file_name(&output)), NOTICE_SHORT);
+                self.set_notice(format!("{}: {}", task.done_word, file_name(&output)), NOTICE_SHORT);
+
+                if task.copy_result && output.is_file() {
+                    self.start_clipboard_copy(ctx, output);
+                }
             }
             Err(error) => {
                 tracing::error!(error = %error, "Conversion failed");
@@ -220,7 +228,7 @@ impl Yuva {
                     self.open_settings(SettingsTab::General);
                     self.set_notice("ffmpeg not found: set its path in Settings", NOTICE_ERROR);
                 } else {
-                    self.set_notice("Conversion failed", NOTICE_ERROR);
+                    self.set_notice(format!("{} failed", if task.done_word == "Compressed" { "Compressing" } else { "Conversion" }), NOTICE_ERROR);
                 }
             }
         }

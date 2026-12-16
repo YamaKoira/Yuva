@@ -738,7 +738,7 @@ impl Yuva {
     }
 
     /// Copy a file to the clipboard without holding up the window.
-    fn start_clipboard_copy(&mut self, ctx: &egui::Context, path: PathBuf) {
+    pub(crate) fn start_clipboard_copy(&mut self, ctx: &egui::Context, path: PathBuf) {
         let name = file_name(&path);
         let (tx, rx) = mpsc::channel();
         let thread_ctx = ctx.clone();
@@ -749,6 +749,96 @@ impl Yuva {
         });
 
         self.editor.copy_task = Some((name, rx));
+    }
+
+    /// Right-click > Compress (K): a Discord-sized copy of the whole video, made by Yut
+    /// straight from the original, with the conversion progress bar in the corner.
+    /// Uses the Editor's "cut folder" choice; Settings decides whether it's copied.
+    pub(crate) fn request_compress(&mut self, ctx: &egui::Context) {
+        if self.media_kind() != MediaKind::Video {
+            return;
+        }
+
+        if self.convert_task.is_some() {
+            self.set_notice("A conversion is already running", NOTICE_ERROR);
+            ctx.request_repaint();
+            return;
+        }
+
+        let Some(source) = self.files.get(self.current_file).cloned() else {
+            return;
+        };
+
+        if video::is_audio_path(&source) {
+            return;
+        }
+
+        let Some(ffmpeg) = locate_ffmpeg(&self.settings.ffmpeg_path) else {
+            self.set_notice("ffmpeg not found: set its path in Settings", NOTICE_ERROR);
+            self.open_settings(SettingsTab::General);
+            return;
+        };
+
+        let duration = self
+            .video
+            .as_ref()
+            .and_then(|video| video.duration())
+            .filter(|seconds| *seconds > 0.0);
+
+        let job = yut::Job {
+            dc: true,
+            new_folder: self.settings.yut_options.new_folder,
+            ..yut::Job::new(&source)
+        };
+        let tools = yut::Tools::with_ffmpeg(ffmpeg);
+        let progress = Arc::new(AtomicU32::new(PROGRESS_UNKNOWN));
+        let thread_progress = Arc::clone(&progress);
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+
+        tracing::info!(path = %source.display(), "Compressing");
+
+        std::thread::spawn(move || {
+            // Two passes, each half the bar. A retry at a lower bitrate starts again from 0.
+            let mut pass: Option<u32> = None;
+            let mut report = |event: yut::Event| {
+                match event {
+                    yut::Event::Info(text) => {
+                        if text.starts_with("Pass 1/2") {
+                            pass = Some(0);
+                        } else if text.starts_with("Pass 2/2") {
+                            pass = Some(1);
+                        }
+                    }
+                    yut::Event::Progress { seconds: Some(seconds), .. } => {
+                        if let Some(duration) = duration {
+                            let done = (seconds / duration).clamp(0.0, 1.0);
+                            let value = match pass {
+                                Some(index) => (index as f64 + done) / 2.0,
+                                None => done,
+                            };
+                            thread_progress.store((value * 1000.0) as u32, Ordering::Relaxed);
+                            thread_ctx.request_repaint();
+                        }
+                    }
+                    _ => {}
+                }
+            };
+
+            let result = yut::run(&job, &mut yut::Env::new(&tools, &mut report)).map_err(|error| error.to_string());
+            let _ = tx.send(result);
+            thread_ctx.request_repaint();
+        });
+
+        self.convert_task = Some(ConvertTask {
+            rx,
+            label: "Compressing...".to_owned(),
+            progress: Some(progress),
+            started: Instant::now(),
+            done_word: "Compressed",
+            copy_result: self.settings.compress_copy,
+        });
+        ctx.request_repaint();
     }
 
     fn start_editor_job(&mut self, ctx: &egui::Context) {

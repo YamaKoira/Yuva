@@ -57,6 +57,14 @@ impl Yuva {
             self.toggle_editor(ctx);
         }
 
+        // K: compress the whole video (Discord size) without the Editor.
+        if self.video_active
+            && self.gallery.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::K))
+        {
+            self.request_compress(ctx);
+        }
+
         if self.editor.open && self.video_active {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::OpenBracket)) {
                 self.editor_mark(true);

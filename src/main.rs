@@ -187,6 +187,7 @@ const CONTROLS: &[(&str, &str)] = &[
     ("Drag (fitted)", "Drag the file out (Ctrl copies, Shift moves)"),
     ("Drop a file on Yuva", "Open that image"),
     ("R / Shift+R", "Rotate right / left and save (JPEG, PNG)"),
+    ("K (video)", "Compress: a Discord-sized copy of the whole video (progress in the corner)"),
     ("C", "Crop: images get a box and save name-crop; videos open the Editor with crop on"),
     ("Crop box", "Drag to draw, drag edges / inside to resize / move; Shift keeps the shape; Ctrl+drag pans"),
     ("Insert", "Copy to favorites"),
@@ -290,6 +291,10 @@ struct ConvertTask {
     /// conversions that don't get a progress panel at all.
     progress: Option<Arc<AtomicU32>>,
     started: Instant,
+    /// What the finished notice says ("Converted", "Compressed").
+    done_word: &'static str,
+    /// Put the result on the clipboard when it's done (compressing, see Settings).
+    copy_result: bool,
 }
 
 struct FavoriteTask {
@@ -316,6 +321,8 @@ enum MenuAction {
     Fit,
     Gallery,
     Editor,
+    /// Discord-sized copy of the whole video, without the Editor.
+    Compress,
     /// Set as wallpaper: every monitor (None) or one (Windows' monitor id).
     Wallpaper(Option<String>),
     WallpaperFit(wallpaper::Fit),
@@ -411,6 +418,8 @@ struct Yuva {
     titlebar: TitleBar,
     /// The image counter pill (see overlays.rs).
     counter: CounterPill,
+    /// The file size pill (see overlays.rs).
+    size_pill: SizePill,
     /// "3 / 120" for the image on screen (None in the folder view or with one file).
     position: Option<(usize, usize)>,
     /// What Yuva's titlebar shows (the window title, without the count when the pill has it).
@@ -539,6 +548,7 @@ impl Yuva {
             window_logs: 0,
             titlebar: TitleBar::default(),
             counter: CounterPill::default(),
+            size_pill: SizePill::default(),
             position: None,
             bar_title: "Yuva".to_owned(),
             gl: cc.gl.clone(),

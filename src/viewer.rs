@@ -313,6 +313,15 @@ impl Yuva {
                         action = Some(MenuAction::Editor);
                         ui.close();
                     }
+
+                    if ui
+                        .button("Compress (K)")
+                        .on_hover_text("A Discord-sized copy of the whole video, no Editor needed")
+                        .clicked()
+                    {
+                        action = Some(MenuAction::Compress);
+                        ui.close();
+                    }
                 } else if ui.button("Crop (C)").clicked() {
                     action = Some(MenuAction::Crop);
                     ui.close();
@@ -455,6 +464,7 @@ impl Yuva {
             }
             Some(MenuAction::Gallery) => self.open_gallery(&ctx, false),
             Some(MenuAction::Editor) => self.toggle_editor(&ctx),
+            Some(MenuAction::Compress) => self.request_compress(&ctx),
             Some(MenuAction::Wallpaper(monitor)) => self.request_wallpaper(&ctx, monitor),
             Some(MenuAction::WallpaperFit(fit)) => {
                 if let Err(error) = wallpaper::set_fit(fit) {
@@ -629,6 +639,18 @@ impl Yuva {
 
         self.show_video_controls(ui, full, pointer);
         self.hide_idle_cursor(&ctx, full, pointer, modal);
+
+        // Bottom-left corner: the file size. Over videos it sits on top of the seek bar
+        // (which comes up whenever the pointer is near the bottom), unless the edit panel
+        // already keeps the picture above both.
+        if !modal {
+            let bar = if self.video_active && full.max.y - rect.max.y < 1.0 {
+                crate::edit_panel::VIDEO_BAR_HEIGHT
+            } else {
+                0.0
+            };
+            self.show_size_pill(ui, &ctx, Pos2::new(rect.min.x, rect.max.y - bar));
+        }
 
         // Top-left corner: status pill plus the Fit, Refresh and previous /
         // next buttons, shown while hovering it. Everything you need for

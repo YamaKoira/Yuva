@@ -331,6 +331,8 @@ impl Yuva {
                             }
                         });
                         ui.small("Needed for video and animation conversions and the Editor (cutting clips).");
+                        ui.checkbox(&mut self.settings.compress_copy, "Copy to clipboard after compressing")
+                            .on_hover_text("Right-click > Compress (K) puts the Discord-sized copy on the clipboard, ready to paste");
 
                         ui.add_space(8.0);
                         ui.strong("Navigation");

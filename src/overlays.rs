@@ -13,6 +13,15 @@ const COUNTER_HOVER_MARGIN: f32 = 40.0;
 /// How long the counter stays after each image change.
 const COUNTER_FLASH: Duration = Duration::from_millis(1500);
 
+/// The file size pill (bottom-left corner, shown while hovering there).
+#[derive(Default)]
+pub(crate) struct SizePill {
+    /// The file the size was read for, and the size as shown ("12.4 MB").
+    known: Option<(PathBuf, String)>,
+    /// Wanted last frame (the size is read again each time it comes in).
+    wanted: bool,
+}
+
 /// The image counter. Whether it's pinned lives in the settings (remembered).
 #[derive(Default)]
 pub(crate) struct CounterPill {
@@ -134,6 +143,65 @@ impl Yuva {
     }
 
     /// The pill is in use: on in Settings, and Yuva's titlebar isn't locked in place.
+    /// The file's size in the bottom-left corner while the pointer is there, for
+    /// "do I need to compress this?". `bottom_left` is above the video bar on videos.
+    pub(crate) fn show_size_pill(&mut self, ui: &egui::Ui, ctx: &egui::Context, bottom_left: Pos2) {
+        let Some(path) = self.title_path.clone() else {
+            return;
+        };
+
+        if self.crop_active() {
+            return;
+        }
+
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        // The corner itself, generously: about the same reach as the image counter's.
+        let zone = Rect::from_min_max(
+            Pos2::new(bottom_left.x, bottom_left.y - PILL_HEIGHT - COUNTER_HOVER_MARGIN),
+            Pos2::new(bottom_left.x + 160.0 + COUNTER_HOVER_MARGIN, bottom_left.y),
+        );
+        let wanted = pointer.is_some_and(|p| zone.contains(p)) && !ctx.input(|i| i.pointer.any_down());
+
+        // Read once per file, and again whenever it comes in (the file may have been rotated or cropped since).
+        let stale = self.size_pill.known.as_ref().is_none_or(|(known, _)| *known != path);
+        if stale || (wanted && !self.size_pill.wanted) {
+            let text = fs::metadata(&path)
+                .map(|meta| human_size(meta.len()))
+                .unwrap_or_else(|_| "?".to_owned());
+            self.size_pill.known = Some((path.clone(), text));
+        }
+        self.size_pill.wanted = wanted;
+
+        let time = if wanted { 0.12 } else { 0.2 };
+        let opacity = ctx.animate_value_with_time(egui::Id::new("yuva-size-pill"), wanted as u8 as f32, time);
+
+        if opacity <= 0.0 {
+            return;
+        }
+
+        let Some((_, text)) = self.size_pill.known.as_ref() else {
+            return;
+        };
+
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(opacity);
+
+        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(16.0), egui::Color32::WHITE);
+        let rect = Rect::from_min_max(
+            Pos2::new(bottom_left.x, bottom_left.y - PILL_HEIGHT),
+            Pos2::new(bottom_left.x + 14.0 + galley.size().x + 14.0, bottom_left.y),
+        );
+
+        // Flush with the corner like the counter: only the inner corner is round.
+        let corners = egui::CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 };
+        painter.rect_filled(rect, corners, egui::Color32::from_black_alpha(150));
+        painter.galley(
+            Pos2::new(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            egui::Color32::WHITE,
+        );
+    }
+
     pub(crate) fn counter_pill_active(&self) -> bool {
         self.settings.counter_pill && (self.settings.system_titlebar || !self.settings.titlebar_locked)
     }

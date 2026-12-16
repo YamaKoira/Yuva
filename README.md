@@ -38,6 +38,7 @@ For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.co
 - **Persistent settings.** Yuva remembers its settings between runs.
 - **Started without a file**, Yuva opens the folder view, at your home folder, a folder you choose, or wherever it was last (Settings > General > Started without a file).
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off. The pointer hides after a moment over a playing video.
+- **File size at a glance.** Hover the bottom-left corner to see the file's size. On videos, right-click > **Compress** (or **K**) makes a Discord-sized copy of the whole video with a progress bar in the corner, no Editor needed; Settings can have it copied to the clipboard when done.
 - **Same order as Yile.** Settings > Sort by > **Same as Yile** lists each folder the way [Yile](https://github.com/YamaKoira/Yile) shows it: the sort, direction and grouping Yile remembers for that folder (or its default view), and it follows changes made in Yile.
 - **Music mode.** Started with sound files (from Yile, or "Open with" Yuva in Explorer), Yuva becomes a music player: cover art, title / artist / album, seek bar, shuffle, repeat and volume, with a queue you can reorder. Sound files can also be listed in the folder view and play like videos (Settings > Video > Include audio files).
 - **Clip cutting.** [Yut](https://github.com/YamaKoira/Yut), a video cutter, is built in: the Editor turns the video seek bar into a start/end selector. It only needs ffmpeg (see below).
@@ -182,6 +183,7 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | **Ctrl while dragging** | Copy the file |
 | **Shift while dragging** | Move the file |
 | **Right-click while dragging** | Toggle between copy and move (Windows; Settings > Dragging out) |
+| **K** (video) | Compress: a Discord-sized copy of the whole video, no Editor needed (Settings: copy it to the clipboard when done) |
 | **E** (video) | Open the Editor: cut a clip with [Yut](https://github.com/YamaKoira/Yut). Drag the two handles on the seek bar, or press **[** and **]** at the playhead |
 | **Drop a file onto Yuva** | Open the dropped file |
 | **R** / **Shift+R** | Rotate right / left and save (JPEG and PNG) |

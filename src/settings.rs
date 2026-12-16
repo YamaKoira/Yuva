@@ -111,6 +111,8 @@ pub(crate) struct Settings {
     pub(crate) ffmpeg_path: String,
     /// The Editor's options, remembered between runs.
     pub(crate) yut_options: EditorOptions,
+    /// Right-click > Compress puts the finished file on the clipboard.
+    pub(crate) compress_copy: bool,
     /// Mipmaps for images, so large pictures look smooth when zoomed out.
     pub(crate) smooth_downscaling: bool,
     /// On top of the mipmaps: resample the picture to its exact on-screen size
@@ -181,6 +183,7 @@ impl Default for Settings {
             video_extra_options: String::new(),
             ffmpeg_path: String::new(),
             yut_options: EditorOptions::default(),
+            compress_copy: true,
             smooth_downscaling: true,
             hq_downscaling: true,
             use_yile_trash: false,
