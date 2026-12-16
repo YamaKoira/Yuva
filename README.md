@@ -21,7 +21,7 @@ For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.co
 ## Features
 
 - **Drag files out of the viewer.** Drag a fitted image into Explorer or another application. Hold **Ctrl** to copy or **Shift** to move.
-- **Folder view (G) with Details, List and Icons layouts.** Icons shows thumbnails, videos included through ffmpeg (Ctrl + mouse wheel changes the size); the layout is remembered. Folders show the custom icons and the "has loose files" marker set in [Yile](https://github.com/YamaKoira/Yile), read from the folder's own hidden `.yuva` folder or the drive's icon index (the folder's own wins), and Yile's default folder icons.
+- **Folder view (G) with Details, List and Icons layouts.** Icons shows thumbnails, videos included through ffmpeg (Ctrl + mouse wheel changes the size); the layout is remembered. Folders show the custom icons and the "has loose files" marker set in [Yile](https://github.com/YamaKoira/Yile), read from the folder's own hidden `.ycore` folder or the drive's icon index (the folder's own wins), and Yile's default folder icons.
 - **Fast folder navigation.** Use the arrow keys, or click the middle of the window's left / right side (an arrow appears on hover; not while zoomed in), to move between images in the same folder. **Right-click** those sides to jump to the previous/next sibling folder (no wrap-around; folders without images are skipped). Neighbouring images are decoded in the background and cached to make navigation feel immediate.
 - **Room for the picture.** Yuva draws its own titlebar and hides it over pictures and videos, so the media reaches the top of the window. Move the pointer to the top of the window and the bar fades in over the picture; it goes away as soon as the pointer leaves it. **Lock** (or **L**) keeps it showing and moves the picture down below it, without resizing the window. An image counter ("36 / 8374") comes in with the bar and shows for a moment after each image change; its pin keeps it showing until Yuva closes (Settings can turn it off). With the titlebar locked, the count is in its title instead. The folder view and Music mode always show the titlebar. Settings > General > Use the system titlebar brings back the normal one.
 - **Right-click menu.** Fit and Gallery sit as icons on top of the menu, with Crop (pictures) or Editor (videos) right below them.
@@ -64,16 +64,19 @@ Yuva also reads EXIF orientation so supported photos display in the expected ori
 Tested target is Arch Linux; other distributions should work too. You need Rust (`sudo pacman -S rust`, or [rustup](https://rustup.rs/)) and a C linker (`sudo pacman -S base-devel`). Then:
 
 ```sh
-./build.sh
+./build.sh        # full release build (fat LTO: slow to build)
+./build-fast.sh   # nearly as quick to run, much quicker to build (target/fast/yuva)
 ```
 
-You also need libmpv for video playback (on Arch it comes with `sudo pacman -S mpv`; `libmpv/README.txt` lists other distributions). The executable is created at `target/release/yuva`. libmpv is linked dynamically, so there is nothing to copy next to it.
+You also need libmpv for video playback (on Arch it comes with `sudo pacman -S mpv`; `libmpv/README.txt` lists other distributions). The executable is created at `target/release/yuva` (or `target/fast/yuva`). libmpv is linked dynamically, so there is nothing to copy next to it.
 
-To install for your user (menu entry, icon, `~/.local/bin/yuva`), run `release/install.sh`; add `--set-default` to make Yuva the default viewer for its image types. `release/uninstall.sh` removes it again.
+To install for your user (menu entry, icon, `~/.local/bin/yuva`), run `release/install.sh`: it installs the newest of the two builds and asks whether Yuva should be the default app for pictures, videos and music (`--set-default` / `--no-default` skip the questions). The defaults are written to `~/.config/mimeapps.list` directly. `release/uninstall.sh` removes it again.
 
 Notes for Linux:
 
-- Dragging a file out of the viewer is not available yet. It relies on a GTK window, which eframe does not provide.
+- Drag and drop works on Wayland (Plasma is what it's made for): files drag out of Yuva into Dolphin, browsers and chat apps, and drop into it from anywhere. Yuva does this on winit's own Wayland connection (`src/wl_dnd.rs`), and the clipboard with it; `vendor/egui-winit` is eframe's window layer with one small change that makes that possible.
+- Plasma: "Start centered" and tiling new windows over a snapped one work through a short KWin script (Wayland apps can't place their own windows).
+- Dialogs (Settings, Crop, Editor...) open inside Yuva's window: Wayland can't keep a separate dialog above Yuva, so it could get lost behind it.
 - File dialogs (Browse...) go through `xdg-desktop-portal`, so you need a portal backend for your desktop (KDE, GNOME and most others ship one).
 - "Move to Trash" uses the freedesktop trash.
 - Logs are written to `~/.local/state/yuva/logs` and settings to `~/.local/share/yuva`.
