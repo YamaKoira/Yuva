@@ -225,6 +225,9 @@ pub(crate) struct EditorState {
     show_log: bool,
     /// When the loop preview last jumped back to the start.
     last_loop_seek: Option<Instant>,
+    /// The position seen last frame while looping, to catch mpv's own loop
+    /// wrapping to 0 when the end handle sits at the very end of the video.
+    last_loop_position: Option<f64>,
     job: Option<EditorJob>,
 }
 
@@ -253,6 +256,7 @@ impl Default for EditorState {
             copy_task: None,
             show_log: false,
             last_loop_seek: None,
+            last_loop_position: None,
             job: None,
         }
     }
@@ -625,12 +629,14 @@ impl Yuva {
     /// Loops the selection while previewing.
     pub(crate) fn update_editor(&mut self) {
         if !self.editor.open || !self.editor.preview || !self.video_active {
+            self.editor.last_loop_position = None;
             return;
         }
 
         // While a handle or the seek bar is held, the video follows the
         // mouse; looping then would fight it and flash frames.
         if self.video_scrubbing {
+            self.editor.last_loop_position = None;
             return;
         }
 
@@ -647,7 +653,20 @@ impl Yuva {
             return;
         }
 
-        if !video.position().is_some_and(|position| position >= end) {
+        let Some(position) = video.position() else {
+            return;
+        };
+
+        // With the end at the very end of the video, the position never quite
+        // reaches it: mpv's own loop wraps to 0 first. A jump from near the end
+        // back to before the start is that wrap.
+        let wrapped = self
+            .editor
+            .last_loop_position
+            .is_some_and(|last| last >= end - 1.0 && position + 0.5 < last && position < start);
+        self.editor.last_loop_position = Some(position);
+
+        if position < end && !wrapped {
             return;
         }
 
@@ -662,6 +681,7 @@ impl Yuva {
 
         video.seek_to(start);
         self.editor.last_loop_seek = Some(Instant::now());
+        self.editor.last_loop_position = None;
     }
 
     /// Copy a file to the clipboard without holding up the window.
@@ -931,17 +951,13 @@ impl Yuva {
             return;
         };
 
-        // Header: what this is, the file, and the close button.
-        close |= crate::edit_panel::header(
-            ui,
-            "Editor",
-            &file_name(path),
-            "Drag the handles on the seek bar, or press [ and ] at the playhead",
-        );
+        close |= crate::edit_panel::close_button(ui);
+        let handles_hint = "Or drag the handles on the seek bar / press [ and ] at the playhead";
 
-        // Times.
+        // Row 1: the clip.
         ui.horizontal_wrapped(|ui| {
-            ui.label("Start");
+            ui.set_max_width(ui.available_width() - crate::edit_panel::CLOSE_ROOM);
+            ui.label("Start").on_hover_text(handles_hint);
 
             if let Some(result) = time_field(ui, &mut editor.start_text, editor.start) {
                 match result {
@@ -954,8 +970,8 @@ impl Yuva {
                 mark = Some(true);
             }
 
-            ui.add_space(10.0);
-            ui.label("End");
+            ui.add_space(8.0);
+            ui.label("End").on_hover_text(handles_hint);
 
             if let Some(result) = time_field(ui, &mut editor.end_text, editor.end) {
                 match result {
@@ -969,36 +985,37 @@ impl Yuva {
             }
 
             if let (Some(start), Some(end)) = (editor.start, editor.end) {
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.weak(format!("Length {}", clip_time((end - start).max(0.0))));
             }
 
-            ui.add_space(10.0);
+            ui.add_space(8.0);
 
-            if ui.button("Whole video").clicked() {
+            if ui.small_button("Whole video").clicked() {
                 whole = true;
             }
 
-            ui.checkbox(&mut editor.preview, "Loop the selection");
+            ui.checkbox(&mut editor.preview, "Loop selection");
+
+            if let Some(error) = &editor.time_error {
+                ui.colored_label(egui::Color32::LIGHT_RED, error.as_str());
+            }
         });
 
-        if let Some(error) = &editor.time_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error.as_str());
-        }
-
-        // What comes out.
+        // Row 2: what comes out.
         let audio_only_format = editor.format.audio_only();
 
         ui.horizontal_wrapped(|ui| {
-            ui.label("Format");
-
             egui::ComboBox::from_id_salt("editor-format")
                 .selected_text(editor.format.label())
+                .width(90.0)
                 .show_ui(ui, |ui| {
                     for format in EditFormat::ALL {
                         ui.selectable_value(&mut editor.format, format, format.label());
                     }
-                });
+                })
+                .response
+                .on_hover_text("Output format");
 
             ui.add_enabled(editor.format.allows_h265(), egui::Checkbox::new(&mut editor.h265, "H.265"))
                 .on_hover_text("H.265 instead of H.264 (mp4, mov, mkv)");
@@ -1016,18 +1033,29 @@ impl Yuva {
                 .on_hover_text("Put the result on the clipboard (the Discord copy with dc)");
         });
 
+        // Row 3: the original, the crop, and go.
+        let command_line = editor.command_line(path);
+
         ui.horizontal_wrapped(|ui| {
-            ui.label("Original");
-            ui.radio_value(&mut editor.remove, EditRemove::Keep, "Keep");
-            ui.radio_value(&mut editor.remove, EditRemove::Trash, "Trash");
-            ui.radio_value(&mut editor.remove, EditRemove::Delete, "Delete");
+            egui::ComboBox::from_id_salt("editor-original")
+                .selected_text(match editor.remove {
+                    EditRemove::Keep => "Keep original",
+                    EditRemove::Trash => "Trash original",
+                    EditRemove::Delete => "Delete original",
+                })
+                .width(110.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut editor.remove, EditRemove::Keep, "Keep original");
+                    ui.selectable_value(&mut editor.remove, EditRemove::Trash, "Trash original");
+                    ui.selectable_value(&mut editor.remove, EditRemove::Delete, "Delete original");
+                })
+                .response
+                .on_hover_text("Done only after the cut worked");
 
-            if editor.remove != EditRemove::Keep {
-                ui.weak("(only after the cut worked)");
-            }
-
-            ui.add_space(16.0);
-            ui.checkbox(&mut editor.crop_enabled, "Crop (C)");
+            ui.add_space(8.0);
+            ui.checkbox(&mut editor.crop_enabled, "Crop (C)").on_hover_text(
+                "Drag on the video to draw a box, drag its edges to resize. Shift keeps the shape, Ctrl+drag pans. Sizes snap to even numbers.",
+            );
 
             if editor.crop_enabled {
                 match editor.crop.as_mut() {
@@ -1039,44 +1067,44 @@ impl Yuva {
                     }
                 }
             }
-        });
 
-        if editor.crop_enabled && editor.crop.is_some() {
-            ui.weak("Drag on the video to draw a box, drag its edges to resize. Shift keeps the shape, Ctrl+drag pans. Sizes snap to even numbers.");
-        }
+            ui.add_space(12.0);
 
-        ui.add_space(2.0);
-
-        // Go, and how it's going.
-        ui.horizontal(|ui| {
             if running {
                 if ui.button("Cancel").clicked() {
                     cancel = true;
                 }
             } else {
-                let cut = egui::Button::new(egui::RichText::new("Cut").strong()).min_size(Vec2::new(70.0, 0.0));
+                let cut = egui::Button::new(egui::RichText::new("Cut").strong()).min_size(Vec2::new(64.0, 0.0));
+                let response = ui
+                    .add_enabled(ffmpeg.is_some(), cut)
+                    .on_hover_text(egui::RichText::new(command_line.as_str()).monospace())
+                    .on_disabled_hover_text("ffmpeg not found: set its path in Settings");
 
-                if ui.add_enabled(ffmpeg.is_some(), cut).clicked() {
+                if response.clicked() {
                     run = true;
                 }
             }
 
-            if ffmpeg.is_none() {
-                ui.colored_label(egui::Color32::LIGHT_RED, "ffmpeg not found: set its path in Settings.");
-            }
+            match editor.job.as_ref() {
+                Some(job) => match &job.done {
+                    None => {
+                        let fraction = (job.progress / job.length).clamp(0.0, 1.0) as f32;
+                        let bar = ui.add(egui::ProgressBar::new(fraction).show_percentage().desired_width(180.0));
 
-            match editor.job.as_ref().map(|job| &job.done) {
-                Some(None) => {
-                    let job = editor.job.as_ref().expect("checked above");
-                    let fraction = (job.progress / job.length).clamp(0.0, 1.0) as f32;
-
-                    ui.add(egui::ProgressBar::new(fraction).show_percentage().desired_width(220.0));
-                }
-                Some(Some(Ok(()))) => {
-                    ui.label("Done.");
-                }
-                Some(Some(Err(error))) => {
-                    ui.colored_label(egui::Color32::LIGHT_RED, error.as_str());
+                        if !job.stats.is_empty() {
+                            bar.on_hover_text(egui::RichText::new(job.stats.as_str()).monospace());
+                        }
+                    }
+                    Some(Ok(())) => {
+                        ui.label("Done.");
+                    }
+                    Some(Err(error)) => {
+                        ui.colored_label(egui::Color32::LIGHT_RED, error.as_str());
+                    }
+                },
+                None if ffmpeg.is_none() => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, "ffmpeg not found");
                 }
                 None => {}
             }
@@ -1090,20 +1118,10 @@ impl Yuva {
             }
         });
 
-        // The same cut as a yut command, or ffmpeg's progress line while it runs.
-        match editor.job.as_ref().filter(|job| job.running() && !job.stats.is_empty()) {
-            Some(job) => {
-                ui.label(egui::RichText::new(job.stats.as_str()).monospace().small().weak());
-            }
-            None => {
-                ui.label(egui::RichText::new(editor.command_line(path)).monospace().small().weak());
-            }
-        }
-
         if editor.show_log {
             if let Some(job) = &editor.job {
                 egui::ScrollArea::vertical()
-                    .max_height(110.0)
+                    .max_height(100.0)
                     .stick_to_bottom(true)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {

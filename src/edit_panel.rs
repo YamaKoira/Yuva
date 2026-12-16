@@ -32,38 +32,27 @@ impl Default for EditPanel {
     }
 }
 
-/// The panel's first row: a title, the file, a hint, and an X on the right.
-/// Returns true when the X was clicked.
-pub(crate) fn header(ui: &mut egui::Ui, title: &str, file: &str, hint: &str) -> bool {
-    let mut close = false;
+/// The X in the panel's top-right corner (it takes no row of its own; the
+/// first row keeps clear of it with `CLOSE_ROOM`). True when clicked.
+pub(crate) fn close_button(ui: &mut egui::Ui) -> bool {
+    let rect = Rect::from_min_size(Pos2::new(ui.max_rect().right() - 22.0, ui.max_rect().top()), Vec2::splat(22.0));
+    let response = ui.interact(rect, egui::Id::new("yuva-edit-panel-close"), egui::Sense::click());
+    let color = if response.hovered() {
+        ui.painter().rect_filled(rect, 5.0, egui::Color32::from_white_alpha(30));
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_gray(190)
+    };
+    let c = rect.center();
+    let stroke = egui::Stroke::new(1.6, color);
+    ui.painter().line_segment([c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)], stroke);
+    ui.painter().line_segment([c + Vec2::new(-5.0, 5.0), c + Vec2::new(5.0, -5.0)], stroke);
 
-    ui.horizontal(|ui| {
-        ui.strong(title);
-        ui.add_space(6.0);
-        ui.label(file);
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
-            let color = if response.hovered() {
-                ui.painter().rect_filled(rect, 5.0, egui::Color32::from_white_alpha(30));
-                egui::Color32::WHITE
-            } else {
-                egui::Color32::from_gray(190)
-            };
-            let c = rect.center();
-            let stroke = egui::Stroke::new(1.6, color);
-            ui.painter().line_segment([c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)], stroke);
-            ui.painter().line_segment([c + Vec2::new(-5.0, 5.0), c + Vec2::new(5.0, -5.0)], stroke);
-            close = response.on_hover_text("Close (Esc)").clicked();
-
-            ui.add_space(6.0);
-            // Shortened with … when the window is narrow.
-            ui.add(egui::Label::new(egui::RichText::new(hint).weak().small()).truncate());
-        });
-    });
-
-    close
+    response.on_hover_text("Close (Esc)").clicked()
 }
+
+/// Room the first row leaves on the right for the X.
+pub(crate) const CLOSE_ROOM: f32 = 32.0;
 
 impl Yuva {
     /// What the panel shows now, if anything.
@@ -141,15 +130,15 @@ impl Yuva {
 
                 egui::Frame::new()
                     .fill(PANEL_FILL)
-                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .inner_margin(egui::Margin::symmetric(12, 6))
                     .show(ui, |ui| {
-                        let width = (full.width() - 28.0).max(100.0);
+                        let width = (full.width() - 24.0).max(100.0);
                         ui.set_min_width(width);
                         ui.set_max_width(width);
-                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.spacing_mut().item_spacing.y = 4.0;
 
                         if !live {
-                            ui.allocate_space(Vec2::new(width, (height - 16.0).max(0.0)));
+                            ui.allocate_space(Vec2::new(width, (height - 12.0).max(0.0)));
                             return;
                         }
 

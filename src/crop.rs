@@ -913,25 +913,26 @@ impl Yuva {
         let target = crop_output_path(&crop.path);
         let animated = crop.animation.is_some();
 
-        cancel |= crate::edit_panel::header(
-            ui,
-            "Crop",
-            &file_name(&crop.path),
-            "Drag on the picture to draw a box, drag its edges to resize. Shift keeps the shape, Ctrl+drag pans",
-        );
+        cancel |= crate::edit_panel::close_button(ui);
 
         ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(ui.available_width() - crate::edit_panel::CLOSE_ROOM);
+            ui.strong("Crop").on_hover_text(
+                "Drag on the picture to draw a box, drag its edges to resize. Shift keeps the shape, Ctrl+drag pans",
+            );
+            ui.add_space(6.0);
+
             ui.add_enabled_ui(!saving, |ui| {
                 crop.cbox.fields(ui);
             });
 
-            ui.add_space(16.0);
+            ui.add_space(12.0);
 
             if saving {
                 ui.spinner();
                 ui.label(if animated { "Cropping the animation..." } else { "Saving..." });
             } else {
-                let crop_button = egui::Button::new(egui::RichText::new("Crop").strong()).min_size(Vec2::new(70.0, 0.0));
+                let crop_button = egui::Button::new(egui::RichText::new("Crop").strong()).min_size(Vec2::new(64.0, 0.0));
 
                 if ui.add_enabled(!crop.cbox.is_full(), crop_button).on_hover_text("Enter").clicked() {
                     save = true;
