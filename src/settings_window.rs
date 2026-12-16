@@ -330,17 +330,7 @@ impl Yuva {
                                 browse = Some(PickTarget::Ffmpeg);
                             }
                         });
-                        ui.small("Only needed for video and animation conversions.");
-
-                        if video::ENABLED {
-                            ui.add_space(8.0);
-                            ui.strong("Yut (clip cutter)");
-                            ui.checkbox(
-                                &mut self.settings.yut_enabled,
-                                "Allow Yut: adds an Editor button to the video view",
-                            );
-                            ui.small("Yut is built into Yuva; it uses the ffmpeg above.");
-                        }
+                        ui.small("Needed for video and animation conversions and the Editor (cutting clips).");
 
                         ui.add_space(8.0);
                         ui.strong("Navigation");

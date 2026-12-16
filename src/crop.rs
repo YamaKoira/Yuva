@@ -752,11 +752,6 @@ impl Yuva {
     /// and a small Crop window. Pressing it again closes the image crop.
     pub(crate) fn request_crop(&mut self, ctx: &egui::Context) {
         if self.video_active {
-            if !self.settings.yut_enabled {
-                self.set_notice("Cropping videos uses Yut: turn it on in Settings", NOTICE_ERROR);
-                return;
-            }
-
             if self.editor.open && self.editor.crop_enabled {
                 self.editor.crop_enabled = false;
             } else {

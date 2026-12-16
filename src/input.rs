@@ -51,8 +51,7 @@ impl Yuva {
         }
 
         // Editor: E opens it, [ and ] take the start / end from the playhead.
-        if self.settings.yut_enabled
-            && self.video_active
+        if self.video_active
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::E))
         {
             self.toggle_editor(ctx);

@@ -591,9 +591,9 @@ fn time_field(
 }
 
 impl Yuva {
-    /// Show or hide the Editor window (needs Allow Yut and a video).
+    /// Show or hide the Editor window (needs a video).
     pub(crate) fn toggle_editor(&mut self, ctx: &egui::Context) {
-        if !self.settings.yut_enabled || !self.video_active {
+        if !self.video_active {
             return;
         }
 
@@ -869,11 +869,6 @@ impl Yuva {
             return;
         }
 
-        if !self.settings.yut_enabled {
-            self.editor.open = false;
-            return;
-        }
-
         let path = self.files.get(self.current_file).cloned();
         let video_active = self.video_active;
         let (position, duration) = self
@@ -1061,7 +1056,7 @@ impl Yuva {
                     .on_hover_text("The clip gets no sound track at all")
                     .on_disabled_hover_text("Sound-only formats can't be muted");
                 ui.add_enabled(!editor.mute || audio_only_format, egui::Checkbox::new(&mut editor.audio_copy, "Copy the audio as it is (no re-encode)"))
-                    .on_hover_text("If the format can't hold the original audio, Yut re-encodes it and warns");
+                    .on_hover_text("If the format can't hold the original audio, it is re-encoded (with a warning)");
                 ui.checkbox(&mut editor.dc, "Also make a Discord-sized copy (about 19 MB)");
                 ui.checkbox(&mut editor.new_folder, "Put the results in a \"cut\" folder");
                 ui.checkbox(&mut editor.open_when_done, "Open the result when it is done");

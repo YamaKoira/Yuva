@@ -266,7 +266,6 @@ impl Yuva {
         let mut action: Option<MenuAction> = None;
 
         if !modal {
-            let yut_enabled = self.settings.yut_enabled;
             let is_favorite = self.current_is_favorite();
 
             response.context_menu(|ui| {
@@ -301,9 +300,8 @@ impl Yuva {
                 // Same place for both: Crop on pictures, the Editor on videos.
                 if media_kind == MediaKind::Video {
                     let editor = ui
-                        .add_enabled(yut_enabled, egui::Button::new("Editor (E)"))
-                        .on_hover_text("Cut a clip with Yut")
-                        .on_disabled_hover_text("Allow Yut in Settings > Video to use the Editor");
+                        .button("Editor (E)")
+                        .on_hover_text("Cut, crop or convert a clip");
 
                     if editor.clicked() {
                         action = Some(MenuAction::Editor);
