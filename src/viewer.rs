@@ -659,8 +659,6 @@ impl Yuva {
             Some(text.clone())
         } else if rotating_visible {
             Some("Rotating...".to_owned())
-        } else if let Some(task) = &self.convert_task {
-            Some(task.label.clone())
         } else if loading_visible {
             Some("Loading...".to_owned())
         } else {
@@ -683,66 +681,9 @@ impl Yuva {
             below_y = status.bottom() + 6.0;
         }
 
-        // Progress panel for long conversions, under the status message.
-        if let Some(task) = &self.convert_task {
-            if let Some(progress) = &task.progress {
-                let value = progress.load(Ordering::Relaxed);
-                let known = value != PROGRESS_UNKNOWN;
-
-                ctx.request_repaint_after(Duration::from_millis(if known { 150 } else { 33 }));
-
-                let panel = Rect::from_min_size(
-                    Pos2::new(next_x, below_y),
-                    Vec2::new(244.0, 32.0),
-                );
-                painter.rect_filled(
-                    panel,
-                    egui::CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 },
-                    egui::Color32::from_black_alpha(150),
-                );
-
-                let track = Rect::from_min_max(
-                    Pos2::new(panel.left() + 14.0, panel.center().y - 3.0),
-                    Pos2::new(panel.right() - 56.0, panel.center().y + 3.0),
-                );
-                painter.rect_filled(track, 3.0, egui::Color32::from_white_alpha(40));
-
-                let accent = egui::Color32::from_rgb(110, 160, 230);
-
-                if known {
-                    let fraction = value.min(1000) as f32 / 1000.0;
-                    let filled = Rect::from_min_size(
-                        track.min,
-                        Vec2::new(track.width() * fraction, track.height()),
-                    );
-                    painter.rect_filled(filled, 3.0, accent);
-                } else {
-                    // No percentage known: a block sliding back and forth.
-                    let phase = (task.started.elapsed().as_secs_f32() * 0.8) % 2.0;
-                    let phase = if phase > 1.0 { 2.0 - phase } else { phase };
-                    let segment = track.width() * 0.3;
-                    let x = track.left() + (track.width() - segment) * phase;
-                    let block = Rect::from_min_size(
-                        Pos2::new(x, track.top()),
-                        Vec2::new(segment, track.height()),
-                    );
-                    painter.rect_filled(block, 3.0, accent);
-                }
-
-                let text = if known {
-                    format!("{}%", value.min(1000) / 10)
-                } else {
-                    format!("{}s", task.started.elapsed().as_secs())
-                };
-
-                painter.text(
-                    Pos2::new(panel.right() - 10.0, panel.center().y),
-                    Align2::RIGHT_CENTER,
-                    text,
-                    FontId::proportional(14.0),
-                    egui::Color32::WHITE,
-                );
-            }
+        // The job queue (conversions, compressions), under the status message.
+        if !self.jobs.is_empty() {
+            self.show_job_panels(ui, &ctx, Pos2::new(next_x, below_y), modal);
         }
 
         // Previous / next: an area in the middle of each side (none while zoomed in).

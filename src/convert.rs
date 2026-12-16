@@ -61,6 +61,9 @@ pub(crate) fn needs_ffmpeg(kind: MediaKind, extension: &str) -> bool {
     }
 }
 
+/// The error a cancelled job ends with (the same word Yut uses).
+pub(crate) const CANCELLED: &str = "Cancelled";
+
 pub(crate) fn find_ffmpeg(configured: &str) -> String {
     let configured = configured.trim();
 
@@ -162,8 +165,13 @@ pub(crate) fn run_ffmpeg(
     position: f64,
     duration: Option<f64>,
     progress: Option<&AtomicU32>,
+    cancel: &yut::Cancel,
 ) -> Result<(), String> {
     use std::io::{BufRead, Read};
+
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.to_owned());
+    }
     use std::process::Stdio;
 
     let mut command = std::process::Command::new(ffmpeg);
@@ -245,9 +253,19 @@ pub(crate) fn run_ffmpeg(
         bytes
     });
 
+    // ffmpeg reports its progress about twice a second, so a cancel is noticed
+    // at the next line at the latest; killing it closes the pipe and ends the loop.
+    let mut killed = false;
+
     if let Some(stdout) = child.stdout.take() {
         for line in std::io::BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
+
+            if !killed && cancel.is_cancelled() {
+                killed = true;
+                let _ = child.kill();
+                continue;
+            }
 
             let (Some(value), Some(total), Some(progress)) =
                 (line.strip_prefix("out_time_us="), duration, progress)
@@ -267,6 +285,10 @@ pub(crate) fn run_ffmpeg(
     let status = child.wait().map_err(|error| error.to_string())?;
     let stderr_bytes = stderr_reader.join().unwrap_or_default();
 
+    if killed || cancel.is_cancelled() {
+        return Err(CANCELLED.to_owned());
+    }
+
     if status.success() {
         Ok(())
     } else {
@@ -284,12 +306,13 @@ pub(crate) fn run_conversion(
     ffmpeg: &str,
     duration: Option<f64>,
     progress: Option<&AtomicU32>,
+    cancel: &yut::Cancel,
 ) -> Result<PathBuf, String> {
     let output = unique_output_path(source, extension);
 
     let result = if needs_ffmpeg(kind, extension) {
         run_ffmpeg(
-            ffmpeg, source, &output, kind, extension, position, duration, progress,
+            ffmpeg, source, &output, kind, extension, position, duration, progress, cancel,
         )
     } else {
         convert_still_native(source, &output, extension).map_err(|error| error.to_string())

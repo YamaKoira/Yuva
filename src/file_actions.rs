@@ -120,12 +120,6 @@ impl Yuva {
     }
 
     pub(crate) fn request_convert(&mut self, ctx: &egui::Context, extension: &'static str) {
-        if self.convert_task.is_some() {
-            self.set_notice("A conversion is already running", NOTICE_ERROR);
-            ctx.request_repaint();
-            return;
-        }
-
         let Some(source) = self.files.get(self.current_file).cloned() else {
             return;
         };
@@ -168,72 +162,32 @@ impl Yuva {
             "Converting"
         );
 
-        let (tx, rx) = mpsc::channel();
-        let thread_ctx = ctx.clone();
-
-        std::thread::spawn(move || {
-            let result = run_conversion(
-                &source,
+        let job_source = source.clone();
+        let work: JobWork = Box::new(move |cancel: &yut::Cancel| {
+            run_conversion(
+                &job_source,
                 kind,
                 extension,
                 position,
                 &ffmpeg,
                 duration,
                 thread_progress.as_deref(),
-            );
-            let _ = tx.send(result);
-            thread_ctx.request_repaint();
+                cancel,
+            )
         });
 
-        self.convert_task = Some(ConvertTask {
-            rx,
-            label: format!("Converting to {extension}..."),
+        self.queue_job(ctx, ConvertTask {
+            source,
+            rx: None,
+            work: Some(work),
+            cancel: yut::Cancel::new(),
+            label: format!("To {extension}"),
             progress,
             started: Instant::now(),
             done_word: "Converted",
+            compress: false,
             copy_result: false,
         });
-        ctx.request_repaint();
-    }
-
-    pub(crate) fn poll_convert(&mut self, ctx: &egui::Context) {
-        let Some(attempt) = self.convert_task.as_ref().map(|task| task.rx.try_recv()) else {
-            return;
-        };
-
-        let outcome = match attempt {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("Conversion thread stopped".to_owned()),
-        };
-
-        let Some(task) = self.convert_task.take() else {
-            return;
-        };
-
-        match outcome {
-            Ok(output) => {
-                tracing::info!(output = %output.display(), "Conversion finished");
-                self.refresh_files(ctx, false);
-                self.set_notice(format!("{}: {}", task.done_word, file_name(&output)), NOTICE_SHORT);
-
-                if task.copy_result && output.is_file() {
-                    self.start_clipboard_copy(ctx, output);
-                }
-            }
-            Err(error) => {
-                tracing::error!(error = %error, "Conversion failed");
-
-                if error.contains("ffmpeg not found") {
-                    self.open_settings(SettingsTab::General);
-                    self.set_notice("ffmpeg not found: set its path in Settings", NOTICE_ERROR);
-                } else {
-                    self.set_notice(format!("{} failed", if task.done_word == "Compressed" { "Compressing" } else { "Conversion" }), NOTICE_ERROR);
-                }
-            }
-        }
-
-        ctx.request_repaint();
     }
 
     pub(crate) fn open_rename(&mut self) {

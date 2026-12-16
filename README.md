@@ -183,7 +183,8 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | **Ctrl while dragging** | Copy the file |
 | **Shift while dragging** | Move the file |
 | **Right-click while dragging** | Toggle between copy and move (Windows; Settings > Dragging out) |
-| **K** (video) | Compress: a Discord-sized copy of the whole video, no Editor needed (Settings: copy it to the clipboard when done) |
+| **K** (video) | Compress: a Discord-sized copy of the whole video, no Editor needed (Settings: copy it to the clipboard when done). Jobs queue up and run one at a time; K again on the same video cancels it |
+| **Esc** (jobs running) | Cancel the newest conversion or compression (each panel also has a ✕); with none left, Esc closes Yuva as usual |
 | **E** (video) | Open the Editor: cut a clip with [Yut](https://github.com/YamaKoira/Yut). Drag the two handles on the seek bar, or press **[** and **]** at the playhead |
 | **Drop a file onto Yuva** | Open the dropped file |
 | **R** / **Shift+R** | Rotate right / left and save (JPEG and PNG) |

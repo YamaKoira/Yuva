@@ -752,16 +752,12 @@ impl Yuva {
     }
 
     /// Right-click > Compress (K): a Discord-sized copy of the whole video, made by Yut
-    /// straight from the original, with the conversion progress bar in the corner.
-    /// Uses the Editor's "cut folder" choice; Settings decides whether it's copied.
+    /// straight from the original, queued behind any running job, with a progress bar
+    /// in the corner. Asked again for the same video (K pressed by accident), it cancels
+    /// that video's compression instead. Uses the Editor's "cut folder" choice; Settings
+    /// decides whether the result is copied to the clipboard.
     pub(crate) fn request_compress(&mut self, ctx: &egui::Context) {
         if self.media_kind() != MediaKind::Video {
-            return;
-        }
-
-        if self.convert_task.is_some() {
-            self.set_notice("A conversion is already running", NOTICE_ERROR);
-            ctx.request_repaint();
             return;
         }
 
@@ -770,6 +766,11 @@ impl Yuva {
         };
 
         if video::is_audio_path(&source) {
+            return;
+        }
+
+        if let Some(index) = self.jobs.iter().position(|job| job.compress && job.source == source) {
+            self.cancel_job(ctx, index);
             return;
         }
 
@@ -793,52 +794,51 @@ impl Yuva {
         let tools = yut::Tools::with_ffmpeg(ffmpeg);
         let progress = Arc::new(AtomicU32::new(PROGRESS_UNKNOWN));
         let thread_progress = Arc::clone(&progress);
-        let (tx, rx) = mpsc::channel();
-        let thread_ctx = ctx.clone();
+        let repaint = ctx.clone();
 
-        tracing::info!(path = %source.display(), "Compressing");
+        tracing::info!(path = %source.display(), "Compress queued");
 
-        std::thread::spawn(move || {
+        let work: JobWork = Box::new(move |cancel: &yut::Cancel| {
             // Two passes, each half the bar. A retry at a lower bitrate starts again from 0.
             let mut pass: Option<u32> = None;
-            let mut report = |event: yut::Event| {
-                match event {
-                    yut::Event::Info(text) => {
-                        if text.starts_with("Pass 1/2") {
-                            pass = Some(0);
-                        } else if text.starts_with("Pass 2/2") {
-                            pass = Some(1);
-                        }
+            let mut report = |event: yut::Event| match event {
+                yut::Event::Info(text) => {
+                    if text.starts_with("Pass 1/2") {
+                        pass = Some(0);
+                    } else if text.starts_with("Pass 2/2") {
+                        pass = Some(1);
                     }
-                    yut::Event::Progress { seconds: Some(seconds), .. } => {
-                        if let Some(duration) = duration {
-                            let done = (seconds / duration).clamp(0.0, 1.0);
-                            let value = match pass {
-                                Some(index) => (index as f64 + done) / 2.0,
-                                None => done,
-                            };
-                            thread_progress.store((value * 1000.0) as u32, Ordering::Relaxed);
-                            thread_ctx.request_repaint();
-                        }
-                    }
-                    _ => {}
                 }
+                yut::Event::Progress { seconds: Some(seconds), .. } => {
+                    if let Some(duration) = duration {
+                        let done = (seconds / duration).clamp(0.0, 1.0);
+                        let value = match pass {
+                            Some(index) => (index as f64 + done) / 2.0,
+                            None => done,
+                        };
+                        thread_progress.store((value * 1000.0) as u32, Ordering::Relaxed);
+                        repaint.request_repaint();
+                    }
+                }
+                _ => {}
             };
 
-            let result = yut::run(&job, &mut yut::Env::new(&tools, &mut report)).map_err(|error| error.to_string());
-            let _ = tx.send(result);
-            thread_ctx.request_repaint();
+            yut::run(&job, &mut yut::Env::new(&tools, &mut report).with_cancel(cancel))
+                .map_err(|error| error.to_string())
         });
 
-        self.convert_task = Some(ConvertTask {
-            rx,
-            label: "Compressing...".to_owned(),
+        self.queue_job(ctx, ConvertTask {
+            source,
+            rx: None,
+            work: Some(work),
+            cancel: yut::Cancel::new(),
+            label: "Compress".to_owned(),
             progress: Some(progress),
             started: Instant::now(),
             done_word: "Compressed",
+            compress: true,
             copy_result: self.settings.compress_copy,
         });
-        ctx.request_repaint();
     }
 
     fn start_editor_job(&mut self, ctx: &egui::Context) {

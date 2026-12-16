@@ -35,6 +35,8 @@ impl Yuva {
                 // Escape closes the Editor first.
                 self.editor.open = false;
                 ctx.request_repaint();
+            } else if self.cancel_last_job(ctx) {
+                // Then it cancels conversions and compressions, newest first.
             } else {
                 tracing::debug!("Closing via Escape");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

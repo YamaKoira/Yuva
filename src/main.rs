@@ -34,6 +34,7 @@ mod yile_link;
 mod yile_order;
 
 mod convert;
+mod jobs;
 mod crop;
 mod editor;
 mod edit_panel;
@@ -187,7 +188,8 @@ const CONTROLS: &[(&str, &str)] = &[
     ("Drag (fitted)", "Drag the file out (Ctrl copies, Shift moves)"),
     ("Drop a file on Yuva", "Open that image"),
     ("R / Shift+R", "Rotate right / left and save (JPEG, PNG)"),
-    ("K (video)", "Compress: a Discord-sized copy of the whole video (progress in the corner)"),
+    ("K (video)", "Compress: a Discord-sized copy of the whole video (queued; K again on it cancels)"),
+    ("Esc with jobs running", "Cancel the newest conversion / compression (then Esc closes as usual)"),
     ("C", "Crop: images get a box and save name-crop; videos open the Editor with crop on"),
     ("Crop box", "Drag to draw, drag edges / inside to resize / move; Shift keeps the shape; Ctrl+drag pans"),
     ("Insert", "Copy to favorites"),
@@ -284,15 +286,29 @@ struct ScanTask {
 /// Progress value meaning "running, but no percentage known".
 const PROGRESS_UNKNOWN: u32 = u32::MAX;
 
+/// The work a queued job does once its turn comes; it sends the result down the channel.
+type JobWork = Box<dyn FnOnce(&yut::Cancel) -> Result<PathBuf, String> + Send>;
+
+/// A conversion or compression. They wait in a queue and run one at a time
+/// (see jobs.rs); each can be cancelled.
 struct ConvertTask {
-    rx: Receiver<Result<PathBuf, String>>,
+    /// The file being converted (K on the same video again cancels it).
+    source: PathBuf,
+    /// Set once the job has started (the queue runs the first job only).
+    rx: Option<Receiver<Result<PathBuf, String>>>,
+    /// Waiting for its turn: what to run.
+    work: Option<JobWork>,
+    cancel: yut::Cancel,
+    /// "Compress", "To mp4"...
     label: String,
     /// Per-mille done (0..=1000) or `PROGRESS_UNKNOWN`. `None` for quick
-    /// conversions that don't get a progress panel at all.
+    /// conversions that don't get a progress panel while they run.
     progress: Option<Arc<AtomicU32>>,
     started: Instant,
     /// What the finished notice says ("Converted", "Compressed").
     done_word: &'static str,
+    /// Right-click > Compress / K (as opposed to Convert to).
+    compress: bool,
     /// Put the result on the clipboard when it's done (compressing, see Settings).
     copy_result: bool,
 }
@@ -391,7 +407,8 @@ struct Yuva {
     paste_key_was_down: bool,
     properties: Option<FileProperties>,
     rename: Option<RenameState>,
-    convert_task: Option<ConvertTask>,
+    /// Conversions and compressions: the first one runs, the rest wait (see jobs.rs).
+    jobs: Vec<ConvertTask>,
     /// The Editor (cutting clips with Yut).
     editor: EditorState,
     /// Cropping the image on screen (File operation > Crop, or C).
@@ -533,7 +550,7 @@ impl Yuva {
             paste_key_was_down: false,
             properties: None,
             rename: None,
-            convert_task: None,
+            jobs: Vec::new(),
             image_crop: None,
             edit_panel: edit_panel::EditPanel::default(),
             wallpaper_task: None,
@@ -749,7 +766,7 @@ impl Yuva {
         }
 
         self.poll_favorite(&ctx);
-        self.poll_convert(&ctx);
+        self.poll_jobs(&ctx);
         self.poll_scan(&ctx);
         self.poll_open_scan(&ctx);
         self.sync_title(&ctx);
