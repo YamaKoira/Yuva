@@ -15,6 +15,8 @@ pub(crate) const BAR_HEIGHT: f32 = 32.0;
 
 /// The pointer anywhere in the bar's own height brings it in.
 const TRIGGER_HEIGHT: f32 = BAR_HEIGHT;
+/// Over the image counter (showing without the bar), only this much of the top edge brings the bar in.
+const PILL_EDGE_TRIGGER: f32 = 4.0;
 
 /// Fade in / out (seconds). Out is quicker: it shouldn't linger.
 const FADE_IN: f32 = 0.12;
@@ -163,8 +165,11 @@ impl Yuva {
 
             self.titlebar.revealed = match pointer {
                 _ if cropping => false,
-                // On the pill: keep things as they are (so its pin can be clicked).
-                Some(p) if on_pill(p) => self.titlebar.revealed,
+                // On the pill with the bar showing: keep it (so the pin can be clicked). With the bar
+                // hidden, the pill can show on its own; the top edge still brings the bar in.
+                Some(p) if on_pill(p) && self.titlebar.revealed => true,
+                // Over the counter showing on its own: only the very top edge brings the bar in.
+                Some(p) if on_pill(p) && !pressed_elsewhere => p.y < full.min.y + PILL_EDGE_TRIGGER,
                 Some(_) if pressed_elsewhere => false,
                 // Inside the window only: during a drag the pointer can be reported above it.
                 Some(p) if p.y >= full.min.y && p.y < full.min.y + TRIGGER_HEIGHT && full.x_range().contains(p.x) => true,
