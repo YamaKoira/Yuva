@@ -37,12 +37,28 @@ pub(crate) fn release_stuck_left_button(frame: &eframe::Frame, inside_pos: Pos2,
         return;
     };
 
-    let x = (inside_pos.x * pixels_per_point) as i32 as i16 as u16 as u32;
-    let y = (inside_pos.y * pixels_per_point) as i32 as i16 as u16 as u32;
-    let lparam = ((y << 16) | x) as i32 as isize;
+    let px = (inside_pos.x * pixels_per_point) as i32;
+    let py = (inside_pos.y * pixels_per_point) as i32;
+    let pack = |x: i32, y: i32| -> isize {
+        let x = x as i16 as u16 as u32;
+        let y = y as i16 as u16 as u32;
+        ((y << 16) | x) as i32 as isize
+    };
+    let lparam = pack(px, py);
+    // A neighbouring pixel, still inside the window.
+    let nudged = pack(if px > 0 { px - 1 } else { px + 1 }, py);
 
+    // winit only reports a mouse move when the position differs from the last
+    // one it saw. The drag began where the button went down, and winit saw
+    // nothing during the drag, so a single move posted to that same spot is
+    // ignored: egui then has no pointer position and drops the button-up, and
+    // the next drag needs a click first. That's what happened in the gallery,
+    // which passes the cursor's own position. Two moves to different pixels
+    // guarantee at least one gets through.
+    //
     // SAFETY: plain Win32 calls with a window handle owned by this process.
     unsafe {
+        PostMessageW(handle.hwnd.get(), WM_MOUSEMOVE, 0, nudged);
         PostMessageW(handle.hwnd.get(), WM_MOUSEMOVE, 0, lparam);
         PostMessageW(handle.hwnd.get(), WM_LBUTTONUP, 0, lparam);
     }

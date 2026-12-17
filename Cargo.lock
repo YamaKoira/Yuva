@@ -6311,7 +6311,7 @@ dependencies = [
 
 [[package]]
 name = "yuva"
-version = "0.7.29"
+version = "0.7.30"
 dependencies = [
  "chrono",
  "drag",
