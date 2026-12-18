@@ -153,6 +153,9 @@ pub(crate) struct Settings {
     pub(crate) counter_pinned: bool,
     /// Where the picture window opens: where it last was, or centred.
     pub(crate) window_start: WindowStart,
+    /// "Centered" start: largest window width / height, in percent of the screen.
+    pub(crate) centered_max_w: f32,
+    pub(crate) centered_max_h: f32,
     /// Tile-aware windows: "Open in new instance" from a window snapped to one side (or
     /// maximised) opens the new one right on top of it.
     pub(crate) tile_spawn: bool,
@@ -205,6 +208,8 @@ impl Default for Settings {
             counter_pill: true,
             counter_pinned: false,
             window_start: WindowStart::Remember,
+            centered_max_w: 80.0,
+            centered_max_h: 80.0,
             tile_spawn: false,
             start_folder: StartFolder::Home,
             start_folder_path: String::new(),
@@ -251,5 +256,13 @@ pub(crate) fn parse_hex_color(text: &str) -> Option<egui::Color32> {
             Some(egui::Color32::from_rgb(nibble(0)?, nibble(1)?, nibble(2)?))
         }
         _ => None,
+    }
+}
+
+impl Settings {
+    /// The "Centered" size limits as shares of the screen (width, height), kept sane.
+    pub(crate) fn centered_shares(&self) -> (f32, f32) {
+        let share = |p: f32| if p.is_finite() { p.clamp(10.0, 100.0) / 100.0 } else { 0.8 };
+        (share(self.centered_max_w), share(self.centered_max_h))
     }
 }

@@ -198,6 +198,15 @@ impl Yuva {
                             )
                             .on_hover_text("In the middle of the main screen, at the size it last had. Takes effect the next time Yuva starts.");
                         });
+                        ui.add_enabled_ui(self.settings.window_start == WindowStart::Centered, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Centered at most:");
+                                ui.add(egui::DragValue::new(&mut self.settings.centered_max_w).range(10.0..=100.0).speed(1.0).suffix(" % wide"));
+                                ui.add(egui::DragValue::new(&mut self.settings.centered_max_h).range(10.0..=100.0).speed(1.0).suffix(" % tall"));
+                            })
+                            .response
+                            .on_hover_text("The largest share of the screen a centred window opens at. Takes effect the next time Yuva starts.");
+                        });
                         ui.checkbox(&mut self.settings.tile_spawn, "Tile new instances")
                             .on_hover_text("When Yuva is snapped to one side of the screen (or maximised), \"Open in new instance\" opens the new window right on top of it, the same size. Otherwise the setting above applies.");
 

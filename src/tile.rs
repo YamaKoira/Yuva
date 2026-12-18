@@ -248,7 +248,7 @@ fn sibling_window(own_hwnd: isize) -> Option<isize> {
 /// `center_share`, it's centred on the active screen, at most that share of the screen in size. Elsewhere
 /// (another desktop, X11) nothing happens. Runs on its own thread.
 #[cfg(target_os = "linux")]
-pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option<f32>) {
+pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option<(f32, f32)>) {
     if !(tile || center_share.is_some()) || std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return;
     }
@@ -262,7 +262,8 @@ pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option
         .replace("%CLASS%", &app_id.replace(['"', '\\'], ""))
         .replace("%MIRROR%", if mirror { "true" } else { "false" })
         .replace("%TILE%", if tile { "true" } else { "false" })
-        .replace("%CENTER%", &center_share.map(|s| s.to_string()).unwrap_or_else(|| "0".into()));
+        .replace("%CENTER_H%", &center_share.map(|s| s.1.to_string()).unwrap_or_else(|| "0".into()))
+        .replace("%CENTER%", &center_share.map(|s| s.0.to_string()).unwrap_or_else(|| "0".into()));
     let app_id = app_id.to_owned();
     let _ = std::thread::Builder::new().name("kwin-arrange".into()).spawn(move || {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -300,13 +301,13 @@ pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn kwin_arrange(_app_id: &str, _mirror: bool, _tile: bool, _center_share: Option<f32>) {}
+pub fn kwin_arrange(_app_id: &str, _mirror: bool, _tile: bool, _center_share: Option<(f32, f32)>) {}
 
 /// Run inside KWin (KWin 6 scripting API).
 #[cfg(target_os = "linux")]
 const KWIN_SCRIPT: &str = r#"
 (function () {
-    const PID = %PID%, CLASS = "%CLASS%", MIRROR = %MIRROR%, TILE = %TILE%, CENTER = %CENTER%;
+    const PID = %PID%, CLASS = "%CLASS%", MIRROR = %MIRROR%, TILE = %TILE%, CENTER = %CENTER%, CENTER_H = %CENTER_H%;
     const T = 12;
     const near = (a, b) => Math.abs(a - b) <= T;
     const isMain = (w) => w.normalWindow && !w.transient && !w.minimized;
@@ -359,7 +360,7 @@ const KWIN_SCRIPT: &str = r#"
     function center(me) {
         const area = workspace.clientArea(KWin.PlacementArea, workspace.activeScreen, workspace.currentDesktop);
         const f = me.frameGeometry;
-        const w = Math.min(f.width, area.width * CENTER), h = Math.min(f.height, area.height * CENTER);
+        const w = Math.min(f.width, area.width * CENTER), h = Math.min(f.height, area.height * CENTER_H);
         me.frameGeometry = { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
     }
 

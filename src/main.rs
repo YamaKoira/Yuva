@@ -641,7 +641,7 @@ impl eframe::App for Yuva {
                 "yuva",
                 false,
                 first_window && self.settings.tile_spawn,
-                (first_window && centered).then_some(CENTERED_MAX_SHARE),
+                (first_window && centered).then_some(self.settings.centered_shares()),
             );
         }
 
@@ -954,15 +954,13 @@ impl Yuva {
     }
 }
 
-/// Largest share of the screen a centred window opens at (each way).
-const CENTERED_MAX_SHARE: f32 = 0.8;
-
-/// "Centered" start: at most 80 % of the screen each way, so a window last
-/// snapped to half the screen (full height) doesn't open from edge to edge.
+/// "Centered" start: at most the set share of the screen each way (Settings,
+/// 80 % by default), so a window last snapped to half the screen (full
+/// height) doesn't open from edge to edge.
 ///
 /// eframe has already centred the window when this runs, so the screen size
 /// follows from where it put it: x = (screen - width) / 2.
-fn fit_centered_window(mut builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+fn fit_centered_window(mut builder: egui::ViewportBuilder, (share_w, share_h): (f32, f32)) -> egui::ViewportBuilder {
     let (Some(size), Some(pos)) = (builder.inner_size, builder.position) else {
         return builder;
     };
@@ -972,7 +970,7 @@ fn fit_centered_window(mut builder: egui::ViewportBuilder) -> egui::ViewportBuil
         return builder;
     }
 
-    let fitted = size.min(screen * CENTERED_MAX_SHARE);
+    let fitted = size.min(Vec2::new(screen.x * share_w, screen.y * share_h));
     if fitted != size {
         tracing::debug!(?size, ?fitted, "Centered window shrunk to fit the screen");
         builder = builder
@@ -1188,7 +1186,10 @@ fn main() -> eframe::Result {
         // "Centered" in Settings: eframe still puts back the last size (and
         // maximised state), but places the window in the middle of the main screen.
         centered,
-        window_builder: centered.then(|| Box::new(fit_centered_window) as eframe::WindowBuilderHook),
+        window_builder: centered.then(|| {
+            let shares = stored_settings().map(|settings| settings.centered_shares()).unwrap_or((0.8, 0.8));
+            Box::new(move |builder| fit_centered_window(builder, shares)) as eframe::WindowBuilderHook
+        }),
         // `--no-vsync` is for testing whether waiting for the display refresh
         // makes the window feel laggy to drag during video.
         glow_options: eframe::egui_glow::GlowConfiguration {
