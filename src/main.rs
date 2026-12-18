@@ -379,6 +379,9 @@ struct Yuva {
     own_hwnd: isize,
     /// `--tile ...`: where this window goes on its first frame (tile-aware spawning).
     pending_tile: Option<tile::Place>,
+    /// "Centered" start with a file: the window still has to take the picture's
+    /// shape (once, when its size is first known), so no black bars show.
+    autofit_pending: bool,
     folder_pick: Option<(PickTarget, Receiver<Option<PathBuf>>)>,
 
     settings: Settings,
@@ -531,6 +534,10 @@ impl Yuva {
             favorite_known: None,
             own_hwnd: 0,
             pending_tile: tile::from_args(),
+            autofit_pending: path.is_some()
+                && music_start.is_none()
+                && loaded_settings.window_start == WindowStart::Centered
+                && tile::from_args().is_none(),
             folder_pick: None,
             settings: loaded_settings.clone(),
             applied_smoothing: loaded_settings.smooth_downscaling,
@@ -692,6 +699,9 @@ impl eframe::App for Yuva {
         // Yuva's own titlebar: decide first whether it pushes the content down.
         let layout = self.titlebar_layout(&ctx, ui.max_rect());
         let content = layout.content;
+        if self.autofit_pending {
+            self.autofit_window(&ctx, ui.max_rect().height() - content.height());
+        }
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
@@ -951,6 +961,64 @@ impl Yuva {
 
         self.remember_music_window(&ctx);
         self.save_settings_if_changed(&ctx, frame);
+    }
+}
+
+impl Yuva {
+    /// "Centered" start: once the first picture's (or video's) size is known,
+    /// the window takes its shape (its own size when that fits, otherwise
+    /// scaled down to fit the centred-window limit), staying centred where it
+    /// is, so the picture fills it with no black bars. Only once, at start.
+    fn autofit_window(&mut self, ctx: &egui::Context, bar_h: f32) {
+        // Gave up waiting (a huge file still decoding): a window that jumps much
+        // later would be more of a surprise than the bars.
+        if self.started.elapsed() > Duration::from_secs(4) || self.gallery.is_some() || self.music.is_some() {
+            self.autofit_pending = false;
+            return;
+        }
+
+        // The real size, not the quick preview's (which is scaled down).
+        let previewing = matches!((&self.wanted, &self.preview), (Some(wanted), Some((path, Some(_)))) if &wanted.path == path);
+        if previewing || self.wanted.is_some() {
+            return;
+        }
+        let Some((_, image)) = self.display_texture() else {
+            return;
+        };
+        let image = if self.video_active {
+            match self.video.as_ref().and_then(|video| video.video_size()) {
+                Some((w, h)) if w > 0 && h > 0 => Vec2::new(w as f32, h as f32),
+                _ => return,
+            }
+        } else {
+            image
+        };
+        if image.x <= 0.0 || image.y <= 0.0 {
+            return;
+        }
+
+        let (monitor, outer, maximized, fullscreen) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.monitor_size, vp.outer_rect, vp.maximized.unwrap_or(false), vp.fullscreen.unwrap_or(false))
+        });
+        self.autofit_pending = false;
+        let (Some(monitor), Some(outer)) = (monitor, outer) else {
+            return;
+        };
+        if maximized || fullscreen || monitor.x <= 0.0 || monitor.y <= 0.0 {
+            return;
+        }
+
+        let room = Vec2::new(monitor.x * CENTERED_MAX_SHARE, monitor.y * CENTERED_MAX_SHARE - bar_h);
+        let scale = (room.x / image.x).min(room.y / image.y).min(1.0);
+        let picture = (image * scale).max(MIN_WINDOW_SIZE - Vec2::new(0.0, bar_h));
+        let inner = Vec2::new(picture.x.round(), (picture.y + bar_h).round());
+        // Centred on where the window already is (the right screen with several).
+        let pos = outer.center() - inner / 2.0;
+
+        tracing::info!(?image, ?inner, "Centered start: window fitted to the picture");
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(inner));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
     }
 }
 

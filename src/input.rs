@@ -108,6 +108,26 @@ impl Yuva {
                 tracing::debug!(path = %path.display(), "Ignored drop from the folder being shown");
             } else if already_shown {
                 tracing::debug!(path = %path.display(), "Ignored drop of the file already shown");
+            } else if path.is_dir() {
+                // A folder: its first image (in the chosen sort order), or the
+                // folder view when it has no loose files of its own.
+                match first_image_in(&path) {
+                    Some(first) => {
+                        tracing::info!(path = %path.display(), "Folder dropped onto window: opening its first image");
+                        self.open_path(ctx, &first);
+                    }
+                    None => {
+                        tracing::info!(path = %path.display(), "Folder dropped onto window: no images, opening folder view");
+                        // Through the usual folder view, so a playing video is
+                        // let go of and the Image button leads back to it.
+                        self.open_gallery(ctx, false);
+                        if self.gallery.is_some() {
+                            self.gallery_enter_dir(ctx, &path);
+                        } else {
+                            self.open_folder_view(ctx, &path, false);
+                        }
+                    }
+                }
             } else if supported_image(&path) {
                 tracing::info!(path = %path.display(), "Image dropped onto window");
                 self.open_path(ctx, &path);
