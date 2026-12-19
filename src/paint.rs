@@ -93,6 +93,16 @@ fn paint_status_at(painter: &egui::Painter, left: f32, y: f32, above: bool, max_
     rect
 }
 
+/// A small red message (Follow Yile's "Not media") at `left`, `top`.
+pub(crate) fn paint_error_pill(painter: &egui::Painter, left: f32, top: f32, text: &str) -> Rect {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), egui::Color32::WHITE);
+    let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(galley.size().x + 20.0, galley.size().y + 10.0));
+    let corners = egui::CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 };
+    painter.rect_filled(rect, corners, egui::Color32::from_rgba_unmultiplied(175, 40, 40, 225));
+    painter.galley(Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, egui::Color32::WHITE);
+    rect
+}
+
 /// The folder view's toolbar buttons (Up, Refresh, Details / List / Icons, Image): one height and one look, the
 /// same height as the path bar.
 pub(crate) const TOOL_HEIGHT: f32 = 30.0;

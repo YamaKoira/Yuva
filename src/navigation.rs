@@ -124,6 +124,65 @@ impl Yuva {
         self.preview = Some((path.to_path_buf(), texture));
     }
 
+    /// Follow Yile on / off (right-click menu).
+    pub(crate) fn toggle_follow(&mut self, ctx: &egui::Context) {
+        if self.follow.take().is_some() {
+            self.follow_error = None;
+            self.set_notice("Stopped following Yile", NOTICE_SHORT);
+        } else {
+            match crate::follow::Follower::start(ctx) {
+                Ok(follower) => {
+                    self.follow = Some(follower);
+                    self.set_notice("Following Yile", NOTICE_SHORT);
+                }
+                Err(error) => {
+                    tracing::error!(error = %error, "Could not start following Yile");
+                    self.set_notice("Could not follow Yile", NOTICE_ERROR);
+                }
+            }
+        }
+
+        ctx.request_repaint();
+    }
+
+    /// Follow Yile: show the newest thing selected there. Never takes focus; something Yuva can't show keeps the
+    /// last picture and says "Not media".
+    pub(crate) fn poll_follow(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.follow.as_ref().and_then(|follower| follower.take_latest()) else {
+            return;
+        };
+
+        let Ok(path) = path.canonicalize().map(normalize_path) else {
+            self.follow_error = Some(Instant::now());
+            ctx.request_repaint();
+            return;
+        };
+
+        // Already showing it (or on the way there).
+        let heading = self.wanted.as_ref().map(|wanted| &wanted.path).or_else(|| self.files.get(self.current_file));
+        if self.gallery.is_none() && heading == Some(&path) {
+            return;
+        }
+
+        // Folders, documents, and videos / sound files while Settings leaves them out.
+        if path.is_dir() || !supported_image(&path) {
+            self.follow_error = Some(Instant::now());
+            ctx.request_repaint();
+            return;
+        }
+
+        self.follow_error = None;
+
+        match self.files.iter().position(|file| file == &path).filter(|_| self.gallery.is_none()) {
+            // Same folder: straight there, with the neighbours already preloaded.
+            Some(index) => {
+                let direction = if index >= self.current_file { 1 } else { -1 };
+                self.go_to(ctx, index, direction, None);
+            }
+            None => self.open_path(ctx, &path),
+        }
+    }
+
     pub(crate) fn request_wanted(&mut self, ctx: &egui::Context) {
         let Some(path) = self.wanted.as_ref().map(|wanted| wanted.path.clone()) else {
             return;

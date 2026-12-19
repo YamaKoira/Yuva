@@ -56,6 +56,7 @@ mod settings;
 mod wallpaper;
 mod music;
 mod instance;
+mod follow;
 mod titlebar;
 mod overlays;
 mod dirwatch;
@@ -345,6 +346,8 @@ enum MenuAction {
     Delete,
     Trash,
     NewInstance,
+    /// Follow Yile: show what's selected in Yile (this window only).
+    Follow,
 }
 
 struct Yuva {
@@ -371,6 +374,10 @@ struct Yuva {
 
     loader: Loader,
     wanted: Option<Wanted>,
+    /// "Follow Yile" is on in this window (session only, see follow.rs).
+    follow: Option<follow::Follower>,
+    /// When Yile last sent something Yuva can't show ("Not media").
+    follow_error: Option<Instant>,
     rotation: Option<RotationJob>,
     favorite_task: Option<FavoriteTask>,
     /// Whether the shown file is already in favorites (for the star), per path.
@@ -526,6 +533,8 @@ impl Yuva {
             last_screen_size: None,
             loader: Loader::new(&cc.egui_ctx),
             wanted: None,
+            follow: None,
+            follow_error: None,
             rotation: None,
             favorite_task: None,
             favorite_known: None,
@@ -751,6 +760,7 @@ impl Yuva {
         }
 
         self.poll_loader(&ctx);
+        self.poll_follow(&ctx);
         self.poll_rotation(&ctx);
         // A window opened from Explorer may not get keyboard focus, so Win+Arrow
         // and other shortcuts would go to another window. Ask for focus once at

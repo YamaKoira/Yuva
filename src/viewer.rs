@@ -368,6 +368,16 @@ impl Yuva {
                     ui.close();
                 }
 
+                let mut following = self.follow.is_some();
+                if ui
+                    .checkbox(&mut following, "Follow Yile")
+                    .on_hover_text("Show whatever you select in Yile, in this window only")
+                    .clicked()
+                {
+                    action = Some(MenuAction::Follow);
+                    ui.close();
+                }
+
                 ui.separator();
 
                 ui.menu_button("File operation", |ui| {
@@ -508,6 +518,7 @@ impl Yuva {
             Some(MenuAction::Delete) => self.request_delete(&ctx, true),
             Some(MenuAction::Trash) => self.request_delete(&ctx, false),
             Some(MenuAction::NewInstance) => self.open_in_new_instance(),
+            Some(MenuAction::Follow) => self.toggle_follow(&ctx),
             None => {}
         }
 
@@ -713,6 +724,19 @@ impl Yuva {
         if let Some(text) = label {
             let status = paint_status(painter, next_x, below_y, (rect.width() * 0.75).min(900.0), &text);
             below_y = status.bottom() + 6.0;
+        }
+
+        // Follow Yile: what you selected there isn't something Yuva shows (the last picture stays).
+        if let Some(at) = self.follow_error {
+            let age = at.elapsed();
+
+            if age < NOTICE_ERROR {
+                let pill = paint_error_pill(painter, next_x, below_y, "Not media");
+                below_y = pill.bottom() + 6.0;
+                ctx.request_repaint_after(NOTICE_ERROR - age);
+            } else {
+                self.follow_error = None;
+            }
         }
 
         // The job queue (conversions, compressions), under the status message.
