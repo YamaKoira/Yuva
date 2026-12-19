@@ -160,6 +160,39 @@ impl Yuva {
         // so an idle empty window no longer burns a CPU core.
     }
 
+    /// Nothing on screen yet (first picture still loading, no thumbnail): it can still be
+    /// grabbed and dragged out. Same widget id as the picture, so a press made now carries on
+    /// as the same drag once the picture shows up.
+    #[allow(unused_variables)]
+    fn drag_while_loading(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: &mut eframe::Frame,
+        rect: Rect,
+        modal: bool,
+    ) {
+        if modal || self.wanted.is_none() {
+            return;
+        }
+
+        let response = ui.interact(rect, ui.id().with("image-area"), egui::Sense::click_and_drag());
+
+        #[cfg(any(windows, target_os = "linux"))]
+        if !self.ignore_stale_primary
+            && !self.crop_active()
+            && response.drag_started_by(egui::PointerButton::Primary)
+        {
+            let ctx = ui.ctx().clone();
+            let mode = if ctx.input(|i| i.modifiers.ctrl) {
+                drag::DragMode::Copy
+            } else {
+                drag::DragMode::Move
+            };
+
+            self.start_native_drag(&ctx, frame, mode, rect.center());
+        }
+    }
+
     pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // A dialog or the settings window is open: pause image interaction.
@@ -176,6 +209,7 @@ impl Yuva {
         );
 
         let Some((texture_id, image_size)) = self.display_texture() else {
+            self.drag_while_loading(ui, frame, rect, modal);
             return;
         };
 

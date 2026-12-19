@@ -699,7 +699,10 @@ impl Yuva {
             return;
         }
 
-        let was_current = index == self.current_file;
+        // The picture you were heading to (grabbed and moved away while it was still loading)
+        // counts as the one on screen: go on to the next one, not back to the one before it.
+        let was_current = index == self.current_file
+            || self.wanted.as_ref().is_some_and(|wanted| wanted.path == path);
 
         if index < self.current_file {
             self.current_file -= 1;

@@ -280,7 +280,15 @@ impl Yuva {
             return;
         }
 
-        let Some(path) = self.files.get(self.current_file).cloned() else {
+        // While a picture is still loading, `current_file` is the one before it: the file you're
+        // heading to (its thumbnail, or nothing yet, on screen) is the one you grabbed. It keeps
+        // loading during the drag, and the drag carries this path whatever loads meanwhile.
+        let Some(path) = self
+            .wanted
+            .as_ref()
+            .map(|wanted| wanted.path.clone())
+            .or_else(|| self.files.get(self.current_file).cloned())
+        else {
             return;
         };
 
