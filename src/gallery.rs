@@ -1573,13 +1573,10 @@ impl Yuva {
                     Some(current - 1)
                 } else if right || shift_right {
                     Some(current + 1)
-                } else if page_up {
-                    Some(current - 10 * step)
-                } else if page_down {
-                    Some(current + 10 * step)
-                } else if home {
+                } else if home || page_up {
+                    // Page Up / Page Down go all the way, like Home / End.
                     Some(0)
-                } else if end {
+                } else if end || page_down {
                     Some(count as isize - 1)
                 } else {
                     None
