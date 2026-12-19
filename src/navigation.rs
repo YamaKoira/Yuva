@@ -152,11 +152,15 @@ impl Yuva {
             return;
         };
 
+        // Gone already (moved away meanwhile): nothing to say.
         let Ok(path) = path.canonicalize().map(normalize_path) else {
-            self.follow_error = Some(Instant::now());
-            ctx.request_repaint();
             return;
         };
+
+        // Folders are quietly ignored (Yile doesn't send them either; older Yiles did).
+        if path.is_dir() {
+            return;
+        }
 
         // Already showing it (or on the way there).
         let heading = self.wanted.as_ref().map(|wanted| &wanted.path).or_else(|| self.files.get(self.current_file));
@@ -164,8 +168,8 @@ impl Yuva {
             return;
         }
 
-        // Folders, documents, and videos / sound files while Settings leaves them out.
-        if path.is_dir() || !supported_image(&path) {
+        // Documents, and videos / sound files while Settings leaves them out.
+        if !supported_image(&path) {
             self.follow_error = Some(Instant::now());
             ctx.request_repaint();
             return;
