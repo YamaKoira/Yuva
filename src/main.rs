@@ -970,7 +970,11 @@ impl Yuva {
 ///
 /// eframe has already centred the window when this runs, so the screen size
 /// follows from where it put it: x = (screen - width) / 2.
-fn fit_centered_window(mut builder: egui::ViewportBuilder, (share_w, share_h): (f32, f32)) -> egui::ViewportBuilder {
+///
+/// Never maximised: eframe also puts back the last window's maximised state,
+/// so closing a maximised Yuva made the next one open maximised too.
+fn fit_centered_window(builder: egui::ViewportBuilder, (share_w, share_h): (f32, f32)) -> egui::ViewportBuilder {
+    let mut builder = builder.with_maximized(false).with_fullscreen(false);
     let (Some(size), Some(pos)) = (builder.inner_size, builder.position) else {
         return builder;
     };

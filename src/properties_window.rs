@@ -75,7 +75,7 @@ impl Yuva {
                             }
 
                             if let Some(animation) = &properties.animation {
-                                let label = if properties.format.as_deref() == Some("Video") {
+                                let label = if properties.format.as_deref().is_some_and(|f| f.ends_with("video")) {
                                     "Video"
                                 } else {
                                     "Animation"

@@ -165,9 +165,10 @@ impl Yuva {
         // Read once per file, and again whenever it comes in (the file may have been rotated or cropped since).
         let stale = self.size_pill.known.as_ref().is_none_or(|(known, _)| *known != path);
         if stale || (wanted && !self.size_pill.wanted) {
-            let text = fs::metadata(&path)
-                .map(|meta| human_size(meta.len()))
-                .unwrap_or_else(|_| "?".to_owned());
+            // The format first, so the eye always finds it in the same place; then the size, without the exact
+            // byte count (that's in Properties).
+            let size = fs::metadata(&path).map(|meta| short_size(meta.len())).unwrap_or_else(|_| "?".to_owned());
+            let text = format!("{}  ·  {size}", format_label(&path));
             self.size_pill.known = Some((path.clone(), text));
         }
         self.size_pill.wanted = wanted;

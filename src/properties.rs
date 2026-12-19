@@ -88,7 +88,7 @@ pub(crate) fn read_properties(path: &Path, animation: Option<String>) -> FilePro
     };
 
     if video::is_video_path(path) {
-        properties.format = Some("Video".to_owned());
+        properties.format = Some(format!("{} video", format_label(path)));
         return properties;
     }
 
