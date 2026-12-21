@@ -99,11 +99,38 @@ pub(crate) fn trash_file(path: &Path) -> Result<(), String> {
         }
     }
 
+    // Yile's windows and Yuva share this index: hold the same lock Yile does (`.index.lock`) while reading,
+    // changing and writing it, so nobody's update is lost. The system lets go of it if Yuva closes or crashes.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(trash.join(".index.lock"))
+        .map_err(|error| format!("Couldn't open the trash's lock: {error}"))?;
+    lock.lock()
+        .map_err(|error| format!("Couldn't lock the trash: {error}"))?;
+
     let index_path = trash.join(".index.json");
-    let mut items: Vec<TrashItem> = fs::read_to_string(&index_path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let mut items: Vec<TrashItem> = match fs::read_to_string(&index_path) {
+        Ok(text) => match serde_json::from_str::<Vec<serde_json::Value>>(&text) {
+            // Single entries Yuva doesn't understand are skipped, not fatal.
+            Ok(values) => values
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect(),
+            // Damaged: never written over. Kept beside it (as Yile does), and a new list starts.
+            Err(_) => {
+                let secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let _ = fs::rename(&index_path, trash.join(format!(".index.damaged-{secs}.json")));
+                Vec::new()
+            }
+        },
+        Err(_) => Vec::new(),
+    };
 
     let name = path
         .file_name()
@@ -126,7 +153,8 @@ pub(crate) fn trash_file(path: &Path) -> Result<(), String> {
         is_dir,
     });
 
-    let tmp = trash.join(".index.tmp");
+    // Per process, so Yuva and a Yile window never write the same temporary file.
+    let tmp = trash.join(format!(".index.{}.tmp", std::process::id()));
     let json = serde_json::to_string_pretty(&items).map_err(|error| error.to_string())?;
     fs::write(&tmp, json).map_err(|error| error.to_string())?;
     fs::rename(&tmp, &index_path).map_err(|error| error.to_string())
