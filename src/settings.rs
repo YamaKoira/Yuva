@@ -266,3 +266,73 @@ impl Settings {
         (share(self.centered_max_w), share(self.centered_max_h))
     }
 }
+
+/// Several Yuva windows are open at once, and each writes the whole settings file. So before writing, take what the
+/// file says now and put only this window's own changes on top: `mine` where it differs from `base` (what this window
+/// last read or wrote), everything else from `disk`. Without it, closing an old window brought its old settings back.
+pub(crate) fn merge_settings(base: &Settings, mine: &Settings, disk: Settings) -> Settings {
+    let fields = |settings: &Settings| match serde_json::to_value(settings) {
+        Ok(serde_json::Value::Object(map)) => Some(map),
+        _ => None,
+    };
+
+    let merged = || -> Option<Settings> {
+        let (base, mine, mut merged) = (fields(base)?, fields(mine)?, fields(&disk)?);
+
+        for (name, value) in mine {
+            // Every window keeps its own folder (taking over each other's, two windows would write it back and
+            // forth for as long as both are open).
+            if base.get(&name) != Some(&value) || name == "last_folder" {
+                merged.insert(name, value);
+            }
+        }
+
+        serde_json::from_value(serde_json::Value::Object(merged)).ok()
+    };
+
+    merged().unwrap_or_else(|| mine.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_windows_keep_each_others_changes() {
+        let base = Settings::default();
+        // One window changed the background, the other (open since before that) the volume.
+        let mut disk = base.clone();
+        disk.background_hex = "#123456".to_owned();
+        disk.sort_by = SortBy::Yile;
+        let mut mine = base.clone();
+        mine.video_volume = 33.5;
+        mine.music_window = Some([1.0, 2.5, 900.0, 560.0]);
+
+        let merged = merge_settings(&base, &mine, disk);
+        assert_eq!(merged.background_hex, "#123456");
+        assert!(merged.sort_by == SortBy::Yile);
+        assert_eq!(merged.video_volume, 33.5);
+        assert_eq!(merged.music_window, Some([1.0, 2.5, 900.0, 560.0]));
+    }
+
+    #[test]
+    fn a_window_that_changed_nothing_writes_nothing_new() {
+        let base = Settings::default();
+        let mut disk = base.clone();
+        disk.wrap_around = false;
+        disk.favorites_dir = "D:\\Fav".to_owned();
+        assert!(merge_settings(&base, &base, disk.clone()) == disk);
+        // Both changed the same one: the later one counts.
+        let mut mine = base.clone();
+        mine.favorites_dir = "E:\\Mine".to_owned();
+        assert_eq!(merge_settings(&base, &mine, disk).favorites_dir, "E:\\Mine");
+    }
+
+    #[test]
+    fn hex_colours() {
+        assert_eq!(parse_hex_color("#fff"), Some(egui::Color32::WHITE));
+        assert_eq!(parse_hex_color("0a0B0c"), Some(egui::Color32::from_rgb(10, 11, 12)));
+        assert_eq!(parse_hex_color("#12"), None);
+        assert_eq!(parse_hex_color("ääö"), None);
+    }
+}

@@ -5,7 +5,7 @@ use super::*;
 
 impl Yuva {
     pub(crate) fn request_favorite(&mut self, ctx: &egui::Context) {
-        let Some(source) = self.files.get(self.current_file).cloned() else {
+        let Some(source) = self.shown_file() else {
             return;
         };
 
@@ -14,16 +14,16 @@ impl Yuva {
 
     /// Whether the shown file is already in favorites; asked again only when the file changes.
     pub(crate) fn current_is_favorite(&mut self) -> bool {
-        let Some(path) = self.files.get(self.current_file) else {
+        let Some(path) = self.shown_file() else {
             return false;
         };
         if let Some((known, yes)) = &self.favorite_known {
-            if known == path {
+            if *known == path {
                 return *yes;
             }
         }
-        let yes = in_favorites(path, Path::new(self.settings.favorites_dir.trim()));
-        self.favorite_known = Some((path.clone(), yes));
+        let yes = in_favorites(&path, Path::new(self.settings.favorites_dir.trim()));
+        self.favorite_known = Some((path, yes));
         yes
     }
 
@@ -284,7 +284,7 @@ impl Yuva {
         let new_path = parent.join(&new_name);
 
         if state.create {
-            if new_path.exists() {
+            if name_taken(&new_path) {
                 return Err("Something with that name already exists".to_owned());
             }
             fs::create_dir(&new_path).map_err(|error| {
@@ -310,7 +310,7 @@ impl Yuva {
             && new_path.to_string_lossy().to_lowercase()
                 == state.path.to_string_lossy().to_lowercase();
 
-        if new_path.exists() && !only_case_changed {
+        if name_taken(&new_path) && !only_case_changed {
             return Err("A file with that name already exists".to_owned());
         }
 
@@ -478,7 +478,7 @@ impl Yuva {
     }
 
     pub(crate) fn open_in_editor(&mut self, ctx: &egui::Context, video: bool) {
-        let Some(path) = self.files.get(self.current_file).cloned() else {
+        let Some(path) = self.shown_file() else {
             return;
         };
 
@@ -564,7 +564,7 @@ impl Yuva {
 
     /// Rotate the current image by 90 degrees and save it to the file.
     pub(crate) fn request_rotate(&mut self, ctx: &egui::Context, clockwise: bool) {
-        let Some(path) = self.files.get(self.current_file).cloned() else {
+        let Some(path) = self.shown_file() else {
             return;
         };
 
@@ -777,7 +777,8 @@ impl Yuva {
     pub(crate) fn request_delete(&mut self, ctx: &egui::Context, permanent: bool) {
         tracing::debug!(permanent, "Delete requested");
 
-        let Some(path) = self.files.get(self.current_file).cloned() else {
+        // While the next picture loads, its thumbnail is what you see (and mean).
+        let Some(path) = self.shown_file() else {
             return;
         };
 
@@ -790,8 +791,13 @@ impl Yuva {
     }
 
     pub(crate) fn delete_file(&mut self, ctx: &egui::Context, path: PathBuf, permanent: bool) {
-        // Windows won't delete a file that is still open for playback.
-        let video_resume = self.release_video();
+        // Windows won't delete a file that is still open for playback. Another video that plays meanwhile
+        // (the Editor removing an original you have moved on from) is left alone.
+        let video_resume = if self.files.get(self.current_file) == Some(&path) {
+            self.release_video()
+        } else {
+            None
+        };
 
         // After playback, the file can take a moment to be released.
         let attempts = if video_resume.is_some() { 15 } else { 1 };
@@ -839,8 +845,8 @@ impl Yuva {
     }
 
     pub(crate) fn open_in_new_instance(&self) {
-        if let Some(path) = self.files.get(self.current_file) {
-            self.open_path_in_new_instance(path);
+        if let Some(path) = self.shown_file() {
+            self.open_path_in_new_instance(&path);
         }
     }
 

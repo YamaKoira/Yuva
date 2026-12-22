@@ -84,23 +84,36 @@ pub(crate) fn find_ffmpeg(configured: &str) -> String {
     "ffmpeg".to_owned()
 }
 
-/// `photo.jpg` -> `photo.png`, or `photo (2).png` if that already exists.
-pub(crate) fn unique_output_path(source: &Path, extension: &str) -> PathBuf {
+/// `photo.jpg` -> `photo.png`, or `photo (2).png` if that already exists. The name is taken at once.
+pub(crate) fn claim_output_path(source: &Path, extension: &str) -> std::io::Result<PathBuf> {
     let folder = source.parent().unwrap_or(Path::new("."));
     let stem = source
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "converted".to_owned());
 
-    let mut candidate = folder.join(format!("{stem}.{extension}"));
-    let mut counter = 2;
+    claim_name((1..).map(|counter| {
+        folder.join(match counter {
+            1 => format!("{stem}.{extension}"),
+            _ => format!("{stem} ({counter}).{extension}"),
+        })
+    }))
+}
 
-    while candidate.exists() {
-        candidate = folder.join(format!("{stem} ({counter}).{extension}"));
-        counter += 1;
+/// The picture's colour profile, if it still fits the pixels once they are saved as RGB (a CMYK photo's
+/// doesn't). Without it, photos from phones and good cameras come out duller.
+pub(crate) fn rgb_profile(source: &Path) -> Option<Vec<u8>> {
+    if is_svg(source) {
+        return None;
     }
 
-    candidate
+    let mut decoder = open_picture(source).ok()?.into_decoder().ok()?;
+    if !decoder.color_type().has_color() {
+        return None;
+    }
+
+    // Bytes 16-19 of a profile name the colours it is for.
+    decoder.icc_profile().ok().flatten().filter(|profile| profile.get(16..20) == Some(b"RGB "))
 }
 
 /// JPEG has no transparency: blend onto white instead of letting it go black.
@@ -127,18 +140,29 @@ pub(crate) fn flatten_on_white(picture: &image::DynamicImage) -> image::DynamicI
 }
 
 pub(crate) fn convert_still_native(source: &Path, output: &Path, extension: &str) -> Result<(), BoxError> {
+    use image::ImageEncoder;
+
     let picture = load_oriented(source)?;
 
     match extension {
         "jpg" => {
             let flat = flatten_on_white(&picture);
-            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
                 std::io::BufWriter::new(File::create(output)?),
                 92,
             );
+            if let Some(profile) = rgb_profile(source) {
+                let _ = encoder.set_icc_profile(profile);
+            }
             flat.write_with_encoder(encoder)?;
         }
-        "png" => picture.save_with_format(output, image::ImageFormat::Png)?,
+        "png" => {
+            let mut encoder = image::codecs::png::PngEncoder::new(std::io::BufWriter::new(File::create(output)?));
+            if let Some(profile) = rgb_profile(source) {
+                let _ = encoder.set_icc_profile(profile);
+            }
+            picture.write_with_encoder(encoder)?;
+        }
         "tiff" => picture.save_with_format(output, image::ImageFormat::Tiff)?,
         "webp" | "bmp" | "gif" => {
             // These encoders want plain 8-bit RGBA.
@@ -184,7 +208,8 @@ pub(crate) fn run_ffmpeg(
         "-nostats",
         "-progress",
         "pipe:1",
-        "-n",
+        // Over the empty file that holds the name (see claim_output_path).
+        "-y",
     ]);
 
     // Grabbing a frame: jump to the playback position before opening.
@@ -214,8 +239,9 @@ pub(crate) fn run_ffmpeg(
             "-vf", "fps=15,scale='min(iw,720)':-1:flags=lanczos", "-c:v", "libwebp",
             "-lossless", "0", "-q:v", "70", "-loop", "0", "-an",
         ],
-        "png" => &["-frames:v", "1"],
-        "jpg" => &["-frames:v", "1", "-q:v", "2"],
+        // `-update 1`: the name is the name, not a pattern ("100%d.png" would become "1001.png").
+        "png" => &["-frames:v", "1", "-update", "1"],
+        "jpg" => &["-frames:v", "1", "-update", "1", "-q:v", "2"],
         other => return Err(format!("Cannot convert to {other}")),
     };
 
@@ -308,7 +334,11 @@ pub(crate) fn run_conversion(
     progress: Option<&AtomicU32>,
     cancel: &yut::Cancel,
 ) -> Result<PathBuf, String> {
-    let output = unique_output_path(source, extension);
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.to_owned());
+    }
+
+    let output = claim_output_path(source, extension).map_err(|error| error.to_string())?;
 
     let result = if needs_ffmpeg(kind, extension) {
         run_ffmpeg(

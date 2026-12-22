@@ -60,6 +60,7 @@ impl Yuva {
             direction: 1,
             skips_left: 0,
             notice: None,
+            reload: false,
             started: Instant::now(),
         });
 
@@ -94,9 +95,45 @@ impl Yuva {
             direction,
             skips_left: self.files.len(),
             notice,
+            reload: false,
             started: Instant::now(),
         });
 
+        self.request_wanted(ctx);
+    }
+
+    /// Another program (an image editor, say) saved over the picture on screen: show it as it is now, with the
+    /// same zoom. A file that is still being written just fails, and the next change tries again.
+    fn reload_if_changed(&mut self, ctx: &egui::Context) {
+        if self.wanted.is_some() || self.gallery.is_some() || self.video_active || self.image_crop.is_some() {
+            return;
+        }
+
+        let (Some(path), Some(current)) = (self.files.get(self.current_file), &self.current) else {
+            return;
+        };
+
+        if self.title_path.as_ref() != Some(path) {
+            return;
+        }
+
+        match FileStamp::of(path) {
+            Some(stamp) if current.stamp != Some(stamp) => {}
+            _ => return,
+        }
+
+        let path = path.clone();
+        tracing::info!(path = %path.display(), "The picture changed on disk, reloading");
+        self.loader.forget(&path);
+        self.wanted = Some(Wanted {
+            path,
+            index: Some(self.current_file),
+            direction: 1,
+            skips_left: 0,
+            notice: None,
+            reload: true,
+            started: Instant::now(),
+        });
         self.request_wanted(ctx);
     }
 
@@ -201,7 +238,9 @@ impl Yuva {
             Some(image) => self.show_wanted(ctx, image),
             None => {
                 self.loader.request(&path);
-                self.load_preview(ctx, &path);
+                if !self.wanted.as_ref().is_some_and(|wanted| wanted.reload) {
+                    self.load_preview(ctx, &path);
+                }
                 ctx.request_repaint();
             }
         }
@@ -375,6 +414,12 @@ impl Yuva {
                 self.request_wanted(ctx);
             }
             _ => {
+                if wanted.reload {
+                    // Probably still being written; the picture stays as it was.
+                    tracing::debug!(path = %wanted.path.display(), "Couldn't reload it yet");
+                    return;
+                }
+
                 if wanted.index.is_none() {
                     self.load_error =
                         Some(format!("Could not open {}", file_name(&wanted.path)));
@@ -432,13 +477,16 @@ impl Yuva {
         self.current = Some(image);
         self.current_frame = 0;
         self.last_frame = Instant::now();
-        self.zoom_scale = None;
-        self.fill = false;
-        self.pan_offset = Vec2::ZERO;
         self.load_error = None;
-        self.notice = wanted
-            .notice
-            .map(|text| (text.to_owned(), Instant::now() + NOTICE_SHORT));
+
+        if !wanted.reload {
+            self.zoom_scale = None;
+            self.fill = false;
+            self.pan_offset = Vec2::ZERO;
+            self.notice = wanted
+                .notice
+                .map(|text| (text.to_owned(), Instant::now() + NOTICE_SHORT));
+        }
 
         tracing::info!(
             path = %wanted.path.display(),
@@ -488,6 +536,18 @@ impl Yuva {
                 self.loader.request(&path);
             }
         }
+    }
+
+    /// The file you see: the one whose thumbnail is up while it loads, otherwise the picture on screen. What
+    /// Delete and the rest act on, so they never hit the one before it.
+    pub(crate) fn shown_file(&self) -> Option<PathBuf> {
+        if let (Some(wanted), Some((path, Some(_)))) = (&self.wanted, &self.preview) {
+            if wanted.path == *path && !self.video_active {
+                return Some(wanted.path.clone());
+            }
+        }
+
+        self.files.get(self.current_file).cloned()
     }
 
     pub(crate) fn clear_viewer(&mut self) {
@@ -631,6 +691,7 @@ impl Yuva {
 
         tracing::debug!(dir = %wanted.display(), "Folder changed on disk, rescanning");
         self.relist_gallery();
+        self.reload_if_changed(ctx);
 
         if !self.refresh_files(ctx, false) {
             // A scan or a load is busy: try again shortly.

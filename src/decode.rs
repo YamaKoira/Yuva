@@ -15,6 +15,19 @@ pub(crate) struct AnimationFrame {
 pub(crate) struct DecodedImage {
     pub(crate) frames: Vec<AnimationFrame>,
     pub(crate) bytes: usize,
+    /// The file as it was when it was read, to notice when another program has saved over it.
+    pub(crate) stamp: Option<FileStamp>,
+}
+
+/// Modified date and size.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct FileStamp(std::time::SystemTime, u64);
+
+impl FileStamp {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self(meta.modified().ok()?, meta.len()))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -34,12 +47,26 @@ pub(crate) fn pixel_from_rgba(channels: &[u8]) -> egui::Color32 {
 /// before anything is decoded): about 22000 x 22000, 2 GB while decoding.
 pub(crate) const MAX_PIXELS: u64 = 500_000_000;
 
+/// An animation stops here (its frames, unpacked): the rest of a very long GIF isn't worth all of the memory.
+const MAX_ANIMATION_BYTES: u64 = 3 << 30;
+
 /// Open a picture for decoding: refuses absurdly large ones with a clear
 /// message, and lifts the image crate's 512 MB default limit (a 20000 x 20000
 /// picture needs 1.2-1.6 GB) up to what the cap allows.
 pub(crate) fn open_picture(
     path: &Path,
 ) -> Result<image::ImageReader<BufReader<File>>, BoxError> {
+    let pixels = check_size(path)?;
+    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(pixels * 4 + (256 << 20));
+    reader.limits(limits);
+
+    Ok(reader)
+}
+
+/// How many pixels the picture has, going by its header. Err: more than [`MAX_PIXELS`].
+fn check_size(path: &Path) -> Result<u64, BoxError> {
     let (width, height) = image::ImageReader::open(path)?
         .with_guessed_format()?
         .into_dimensions()?;
@@ -54,12 +81,7 @@ pub(crate) fn open_picture(
         .into());
     }
 
-    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(pixels * 4 + (256 << 20));
-    reader.limits(limits);
-
-    Ok(reader)
+    Ok(pixels)
 }
 
 /// The size that fits the GPU texture limit (None: it already fits).
@@ -188,9 +210,30 @@ pub(crate) fn sniff_format(path: &Path) -> Result<image::ImageFormat, BoxError> 
 
 pub(crate) fn animation_frames(frames: image::Frames<'_>) -> Result<Vec<AnimationFrame>, BoxError> {
     // Decoding the frames is sequential; turning them into pixels is not.
-    let frames = frames.collect_frames()?;
+    let mut decoded = Vec::new();
+    let mut bytes = 0u64;
 
-    Ok(frames
+    for frame in frames {
+        let frame = match frame {
+            Ok(frame) => frame,
+            // Cut short (a download that broke off): show the part that is there.
+            Err(error) if !decoded.is_empty() => {
+                tracing::warn!(error = %error, frames = decoded.len(), "The animation breaks off");
+                break;
+            }
+            Err(error) => return Err(error.into()),
+        };
+
+        bytes += frame.buffer().as_raw().len() as u64;
+        decoded.push(frame);
+
+        if bytes >= MAX_ANIMATION_BYTES {
+            tracing::warn!(frames = decoded.len(), "Very long animation: showing its first part");
+            break;
+        }
+    }
+
+    Ok(decoded
         .into_par_iter()
         .map(|frame| {
             let delay = frame.delay().numer_denom_ms();
@@ -282,6 +325,9 @@ pub(crate) fn render_svg(path: &Path, max_side: Option<f32>) -> Result<image::Rg
 pub(crate) fn decode_frames(path: &Path) -> Result<DecodedImage, BoxError> {
     tracing::debug!(path = %path.display(), "Decoding image");
 
+    // Before reading: a change during the decoding then counts as a change.
+    let stamp = FileStamp::of(path);
+
     if is_svg(path) {
         let picture = image::DynamicImage::ImageRgba8(render_svg(path, None)?);
         let image = color_image_from_picture(picture);
@@ -289,8 +335,12 @@ pub(crate) fn decode_frames(path: &Path) -> Result<DecodedImage, BoxError> {
         return Ok(DecodedImage {
             frames: vec![AnimationFrame { image: Arc::new(image), delay: Duration::from_secs(1) }],
             bytes,
+            stamp,
         });
     }
+
+    // A damaged header can claim any size; the animation decoders would reserve memory for it without asking.
+    check_size(path)?;
 
     let frames = match sniff_format(path)? {
         image::ImageFormat::Gif => {
@@ -339,7 +389,7 @@ pub(crate) fn decode_frames(path: &Path) -> Result<DecodedImage, BoxError> {
         "Image decoded"
     );
 
-    Ok(DecodedImage { frames, bytes })
+    Ok(DecodedImage { frames, bytes, stamp })
 }
 
 pub(crate) fn load_oriented(path: &Path) -> Result<image::DynamicImage, BoxError> {

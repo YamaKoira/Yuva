@@ -122,7 +122,7 @@ impl Yuva {
         ctx.request_repaint_after(remaining);
     }
 
-    pub(crate) fn show_empty_state(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(crate) fn show_empty_state(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let rect = ui.max_rect();
         let painter = ui.painter();
 
@@ -155,6 +155,20 @@ impl Yuva {
             FontId::proportional(18.0),
             egui::Color32::from_gray(190),
         );
+
+        // Nothing to right-click yet, so the one thing that makes sense without a picture gets a button.
+        if self.wanted.is_none() {
+            let size = tool_button_size(ui.painter(), "Follow Yile");
+            let at = Rect::from_center_size(Pos2::new(rect.center().x, rect.center().y + 64.0), size);
+            let response = ui.interact(at, ui.id().with("follow-yile"), egui::Sense::click());
+            paint_tool_button(ui, at, "Follow Yile", &response, self.follow.is_some(), true);
+
+            if response.clicked() {
+                self.toggle_follow(ctx);
+            }
+
+            response.on_hover_text(crate::gallery::FOLLOW_TIP);
+        }
 
         // No repaint request here: egui repaints on input events by itself,
         // so an idle empty window no longer burns a CPU core.
@@ -371,7 +385,7 @@ impl Yuva {
                 let mut following = self.follow.is_some();
                 if ui
                     .checkbox(&mut following, "Follow Yile")
-                    .on_hover_text("Show whatever you select in Yile, in this window only")
+                    .on_hover_text(crate::gallery::FOLLOW_TIP)
                     .clicked()
                 {
                     action = Some(MenuAction::Follow);

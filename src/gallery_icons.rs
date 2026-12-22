@@ -536,7 +536,10 @@ impl GalleryIcons {
                     }
                 };
                 let (path, stamp, video, ffmpeg_setting) = job;
-                let image = make_thumb(&path, video, &ffmpeg_setting);
+                // A decoder that trips over a damaged file must not take the worker with it (two of those, and the
+                // folder view had no thumbnails any more).
+                let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_thumb(&path, video, &ffmpeg_setting)))
+                    .unwrap_or(None);
                 queue.0.lock().unwrap_or_else(|e| e.into_inner()).running.remove(&path);
                 let _ = tx.send(Reply::Thumb(path, stamp, image));
                 wake();
@@ -612,7 +615,9 @@ impl GalleryIcons {
             ctx.request_repaint();
         }
         if self.thumbs.len() > MAX_THUMBS {
-            let mut order: Vec<(u64, PathBuf)> = self.thumbs.iter().map(|(p, (_, _, used))| (*used, p.clone())).collect();
+            // Never the ones on screen: with more than that many showing, they would be made over and over.
+            let mut order: Vec<(u64, PathBuf)> =
+                self.thumbs.iter().filter(|(_, (_, _, used))| *used + 2 < frame).map(|(p, (_, _, used))| (*used, p.clone())).collect();
             order.sort();
             for (_, p) in order.into_iter().take(self.thumbs.len() - MAX_THUMBS * 4 / 5) {
                 self.thumbs.remove(&p);

@@ -490,9 +490,14 @@ pub(crate) fn oriented_dimensions(path: &Path) -> Option<[u32; 2]> {
     Some(if turned { [h, w] } else { [w, h] })
 }
 
-/// `photo.jpg` -> `photo-crop.jpg`, then `photo-crop (1).jpg`, `photo-crop (2).jpg`...
+/// The name the crop of `source` gets (the first free one; see [`crop_output_paths`]).
 pub(crate) fn crop_output_path(source: &Path) -> PathBuf {
-    let folder = source.parent().unwrap_or(Path::new("."));
+    crop_output_paths(source).find(|path| !name_taken(path)).expect("endless names")
+}
+
+/// `photo.jpg` -> `photo-crop.jpg`, then `photo-crop (1).jpg`, `photo-crop (2).jpg`...
+fn crop_output_paths(source: &Path) -> impl Iterator<Item = PathBuf> {
+    let folder = source.parent().unwrap_or(Path::new(".")).to_path_buf();
     let stem = source
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -502,20 +507,19 @@ pub(crate) fn crop_output_path(source: &Path) -> PathBuf {
         .map(|extension| format!(".{}", extension.to_string_lossy()))
         .unwrap_or_default();
 
-    let mut candidate = folder.join(format!("{stem}-crop{extension}"));
-    let mut counter = 1;
-
-    while candidate.exists() {
-        candidate = folder.join(format!("{stem}-crop ({counter}){extension}"));
-        counter += 1;
-    }
-
-    candidate
+    (0..).map(move |counter| {
+        folder.join(match counter {
+            0 => format!("{stem}-crop{extension}"),
+            _ => format!("{stem}-crop ({counter}){extension}"),
+        })
+    })
 }
 
 /// Crop an image file and save the result next to it in the same format.
 /// JPEG is saved at quality 95. Runs on a worker thread.
 pub(crate) fn save_cropped(source: &Path, output: &Path, rect: [u32; 4]) -> Result<(), BoxError> {
+    use image::ImageEncoder;
+
     let [x, y, w, h] = rect;
     let picture = load_oriented(source)?;
 
@@ -530,10 +534,20 @@ pub(crate) fn save_cropped(source: &Path, output: &Path, rect: [u32; 4]) -> Resu
     let written: Result<(), BoxError> = (|| {
         match format {
             image::ImageFormat::Jpeg => {
-                let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file()?, 95);
+                let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file()?, 95);
+                if let Some(profile) = rgb_profile(source) {
+                    let _ = encoder.set_icc_profile(profile);
+                }
                 flatten_on_white(&cropped).write_with_encoder(encoder)?;
             }
-            image::ImageFormat::Png | image::ImageFormat::Tiff | image::ImageFormat::Tga | image::ImageFormat::Qoi => {
+            image::ImageFormat::Png => {
+                let mut encoder = image::codecs::png::PngEncoder::new(file()?);
+                if let Some(profile) = rgb_profile(source) {
+                    let _ = encoder.set_icc_profile(profile);
+                }
+                cropped.write_with_encoder(encoder)?;
+            }
+            image::ImageFormat::Tiff | image::ImageFormat::Tga | image::ImageFormat::Qoi => {
                 cropped.save_with_format(output, format)?;
             }
             image::ImageFormat::WebP | image::ImageFormat::Bmp | image::ImageFormat::Gif => {
@@ -614,7 +628,8 @@ pub(crate) fn save_cropped_animation(
 ) -> Result<(), BoxError> {
     let mut command = std::process::Command::new(ffmpeg);
     command
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i"])
+        // -y: over the empty file that holds the name.
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(source)
         .args(animation_args(kind, rect, last_delay))
         .arg(output)
@@ -839,7 +854,15 @@ impl Yuva {
         }
 
         let source = crop.path.clone();
-        let output = crop_output_path(&source);
+        // The name is taken at once, so nothing else can end up in the way (or be written over).
+        let output = match claim_name(crop_output_paths(&source)) {
+            Ok(output) => output,
+            Err(error) => {
+                tracing::error!(error = %error, "Could not make a file for the crop");
+                self.set_notice(format!("Could not save the crop: {error}"), NOTICE_ERROR);
+                return;
+            }
+        };
         let rect = [crop.cbox.x, crop.cbox.y, crop.cbox.w, crop.cbox.h];
         let animation = crop.animation;
         let ffmpeg = find_ffmpeg(&self.settings.ffmpeg_path);
@@ -857,6 +880,9 @@ impl Yuva {
                 None => save_cropped(&source, &thread_output, rect),
             }
             .map_err(|error| error.to_string());
+            if result.is_err() {
+                let _ = fs::remove_file(&thread_output);
+            }
             let _ = tx.send(result);
             thread_ctx.request_repaint();
         });
@@ -877,9 +903,12 @@ impl Yuva {
 
         // A save finished?
         let finished = self.image_crop.as_ref().and_then(|crop| {
-            crop.saving
-                .as_ref()
-                .and_then(|(output, rx)| rx.try_recv().ok().map(|result| (output.clone(), result)))
+            let (output, rx) = crop.saving.as_ref()?;
+            match rx.try_recv() {
+                Ok(result) => Some((output.clone(), result)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some((output.clone(), Err("it stopped unexpectedly".to_owned()))),
+            }
         });
 
         if let Some((output, result)) = finished {

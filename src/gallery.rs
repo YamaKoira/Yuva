@@ -211,6 +211,8 @@ pub(crate) enum GalleryAction {
     SendTo(Vec<PathBuf>, bool),
     /// Copies next to the originals ("name (2).png").
     Duplicate(Vec<PathBuf>),
+    /// "Follow Yile" on / off.
+    Follow,
 }
 
 /// What happened to one row this frame.
@@ -433,7 +435,7 @@ fn gallery_menu(ui: &mut egui::Ui, info: &MenuInfo, action: &mut Option<GalleryA
 }
 
 /// The right-click menu of empty space in the folder view.
-fn background_menu(ui: &mut egui::Ui, action: &mut Option<GalleryAction>) {
+fn background_menu(ui: &mut egui::Ui, following: bool, action: &mut Option<GalleryAction>) {
     if ui
         .add_enabled(crate::gallery_ops::clipboard_has_files(), egui::Button::new("Paste").shortcut_text("Ctrl+V"))
         .clicked()
@@ -453,7 +455,21 @@ fn background_menu(ui: &mut egui::Ui, action: &mut Option<GalleryAction>) {
         *action = Some(GalleryAction::Relist);
         ui.close();
     }
+
+    ui.separator();
+
+    let mut follow = following;
+    if ui.checkbox(&mut follow, "Follow Yile").on_hover_text(FOLLOW_TIP).clicked() {
+        *action = Some(GalleryAction::Follow);
+        ui.close();
+    }
 }
+
+/// What "Follow Yile" does, wherever it can be switched on.
+pub(crate) const FOLLOW_TIP: &str = "Show whatever you select in Yile, in this window only";
+
+/// The folder view's toolbar has room for "Follow Yile" from this width on (it's in the right-click menu too).
+const FOLLOW_BUTTON_FROM: f32 = 640.0;
 
 /// Select the file in Yile when it is installed (it highlights the file), otherwise in Explorer (Windows), or open
 /// its folder (elsewhere).
@@ -1130,11 +1146,23 @@ impl Yuva {
         let mut failed = 0usize;
         let use_yile_trash = self.settings.use_yile_trash;
 
+        // Yile's trash takes them all in one go (its list is written once, not once per file).
+        let mut trashed = if use_yile_trash && !permanent {
+            crate::yile_link::trash_files(&paths)
+        } else {
+            Vec::new()
+        }
+        .into_iter();
+
         for path in paths {
             let attempts = if resume_path.as_ref() == Some(&path) { 15 } else { 1 };
-            let mut result: Result<(), String> = Ok(());
+            let mut result: Result<(), String> = trashed.next().unwrap_or_else(|| Err(String::new()));
 
             for attempt in 0..attempts {
+                if result.is_ok() || (use_yile_trash && !permanent && attempts == 1) {
+                    break;
+                }
+
                 result = if permanent {
                     if path.is_dir() {
                         fs::remove_dir_all(&path).map_err(|error| error.to_string())
@@ -1365,6 +1393,7 @@ impl Yuva {
                 });
                 self.transfer_pick = Some((paths, moving, rx));
             }
+            GalleryAction::Follow => self.toggle_follow(ctx),
             GalleryAction::Duplicate(paths) => {
                 let Some(dir) = self.gallery.as_ref().map(|gallery| gallery.dir.clone()) else {
                     return;
@@ -1853,6 +1882,14 @@ impl Yuva {
                 }
             }
 
+            // Without a picture on screen there is no picture menu to switch it on from.
+            if rect.width() >= FOLLOW_BUTTON_FROM {
+                ui.add_space(6.0);
+                if tool_button(ui, "Follow Yile", self.follow.is_some(), true).on_hover_text(FOLLOW_TIP).clicked() {
+                    action = Some(GalleryAction::Follow);
+                }
+            }
+
             if let Some(bar_action) = path_bar(
                 ui,
                 &gallery.dir,
@@ -1987,7 +2024,8 @@ impl Yuva {
         // Empty space: its own right-click menu (the rows, added after, sit on top of it).
         let list_rect = ui.available_rect_before_wrap();
         let background = ui.interact(list_rect, ui.id().with("gallery-background"), egui::Sense::click());
-        background.context_menu(|ui| background_menu(ui, &mut action));
+        let following = self.follow.is_some();
+        background.context_menu(|ui| background_menu(ui, following, &mut action));
 
         let menu = menu_info(&gallery);
         let modifiers = ctx.input(|i| i.modifiers);

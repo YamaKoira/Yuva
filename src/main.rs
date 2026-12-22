@@ -38,6 +38,8 @@ mod jobs;
 mod crop;
 mod editor;
 mod edit_panel;
+mod side_panel;
+mod blur;
 mod decode;
 mod hq_scale;
 mod favorites;
@@ -89,6 +91,7 @@ use platform::*;
 use properties::*;
 use rotate::*;
 use settings::*;
+use side_panel::*;
 
 use video::VideoPlayer;
 
@@ -244,6 +247,8 @@ struct Wanted {
     direction: isize,
     skips_left: usize,
     notice: Option<&'static str>,
+    /// The same picture again, after another program changed it: zoom and place stay.
+    reload: bool,
     started: Instant,
 }
 
@@ -391,6 +396,8 @@ struct Yuva {
     settings: Settings,
     /// What was last written to disk, to notice changes and save them at once.
     saved_settings: Settings,
+    /// When this window last wrote them.
+    settings_written: Option<Instant>,
     /// The smoothing the current texture was uploaded with.
     applied_smoothing: bool,
     settings_open: bool,
@@ -408,11 +415,15 @@ struct Yuva {
     transfer: Option<gallery_ops::TransferTask>,
     /// The running transfer is a cut-and-paste (clear the clipboard when it's done).
     transfer_cut: bool,
+    /// The window was closed during a copy: it closes by itself once that's done.
+    close_after_transfer: bool,
     /// "Copy / Move to folder…": the files, move?, and the folder dialog's answer.
     transfer_pick: Option<(Vec<PathBuf>, bool, Receiver<Option<PathBuf>>)>,
     /// Ctrl+V was down last frame (files on the clipboard never reach egui as a paste).
     paste_key_was_down: bool,
     properties: Option<FileProperties>,
+    /// The panel Settings and Properties slide in on (see side_panel.rs).
+    side_panel: SidePanel,
     rename: Option<RenameState>,
     /// Conversions and compressions: the first one runs, the rest wait (see jobs.rs).
     jobs: Vec<ConvertTask>,
@@ -545,6 +556,7 @@ impl Yuva {
             applied_smoothing: loaded_settings.smooth_downscaling,
             editor: EditorState::from_options(&loaded_settings.yut_options),
             saved_settings: loaded_settings,
+            settings_written: None,
             last_click: None,
             preview: None,
             settings_open: false,
@@ -555,9 +567,11 @@ impl Yuva {
             dir_watch: None,
             transfer: None,
             transfer_cut: false,
+            close_after_transfer: false,
             transfer_pick: None,
             paste_key_was_down: false,
             properties: None,
+            side_panel: SidePanel::default(),
             rename: None,
             jobs: Vec::new(),
             image_crop: None,
@@ -601,6 +615,9 @@ impl Yuva {
         };
 
         fonts::install_fallback_fonts(&cc.egui_ctx);
+        // Everything Yuva draws is dark; panels, menus and dialogs too when the system is in light mode
+        // (black text on the dark panels otherwise).
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
 
         if let Some(start) = music_start {
             tracing::info!("Starting in Music mode");
@@ -699,6 +716,7 @@ impl eframe::App for Yuva {
         // A bug in one frame must not take the whole viewer down: log it
         // (with the exact source location) and carry on.
         // Yuva's own titlebar: decide first whether it pushes the content down.
+        self.finish_copy_before_closing(&ctx);
         let layout = self.titlebar_layout(&ctx, ui.max_rect());
         let content = layout.content;
 
@@ -727,7 +745,20 @@ impl eframe::App for Yuva {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, SETTINGS_KEY, &self.settings);
+        self.store_settings(storage);
+    }
+
+    /// Yuva is closing: stop a running conversion and give it a moment to clear away its half-written file.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(job) = self.jobs.first() {
+            job.cancel.cancel();
+        }
+        self.cancel_editor_job();
+
+        if let Some(rx) = self.jobs.first().and_then(|job| job.rx.as_ref()) {
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+        }
+        self.wait_for_editor_job(Duration::from_secs(3));
     }
 
     /// Wayland: drops from other apps, and the button release the compositor
@@ -753,6 +784,8 @@ impl eframe::App for Yuva {
 impl Yuva {
     fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let area = ui.max_rect();
+        self.advance_side_panel(&ctx);
 
         if self.music.is_some() {
             self.music_frame(ui, frame);
@@ -849,17 +882,15 @@ impl Yuva {
             self.show_rename_dialog(&ctx);
         }
 
-        if self.settings_open {
-            self.show_settings(&ctx);
-            self.apply_video_settings();
-        }
-
-        if self.properties.is_some() {
-            self.show_properties(&ctx);
-        }
-
         self.show_editor();
         self.show_image_crop(&ctx);
+
+        self.refresh_properties();
+        self.show_side_panel(&ctx, area);
+
+        if self.settings_open {
+            self.apply_video_settings();
+        }
 
         self.loader
             .set_budget(self.settings.cache_megabytes as usize * 1024 * 1024);
@@ -886,7 +917,7 @@ impl Yuva {
     fn save_settings_if_changed(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.settings != self.saved_settings && !ctx.input(|i| i.pointer.any_down()) {
             if let Some(storage) = frame.storage_mut() {
-                eframe::set_value(storage, SETTINGS_KEY, &self.settings);
+                self.store_settings(storage);
                 storage.flush();
                 tracing::debug!(
                     video_volume = self.settings.video_volume,
@@ -896,6 +927,43 @@ impl Yuva {
             }
 
             self.saved_settings = self.settings.clone();
+        }
+    }
+
+    /// Hands the settings to the settings file, with whatever other Yuva windows changed in it meanwhile.
+    fn store_settings(&mut self, storage: &mut dyn eframe::Storage) {
+        // Right after this window's own save the file may not be written yet (it's done in the background):
+        // what it says then would bring back the values from before.
+        let just_written = self.settings_written.is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+
+        if !just_written {
+            if let Some(on_disk) = stored_settings() {
+                self.settings = merge_settings(&self.saved_settings, &self.settings, on_disk);
+            }
+        }
+
+        if self.settings != self.saved_settings {
+            self.settings_written = Some(Instant::now());
+        }
+
+        eframe::set_value(storage, SETTINGS_KEY, &self.settings);
+        self.saved_settings = self.settings.clone();
+    }
+
+    /// Closed in the middle of a copy or move: keep the window until it's done, then close by itself. Closing
+    /// again closes at once (what had arrived stays, a half-copied file is called .yuva-part).
+    fn finish_copy_before_closing(&mut self, ctx: &egui::Context) {
+        let closing = ctx.input(|i| i.viewport().close_requested());
+
+        if self.close_after_transfer {
+            if self.transfer.is_none() && !closing {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else if closing && self.transfer.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_after_transfer = true;
+            self.set_notice("Still copying: Yuva closes when it's done", Duration::from_secs(3600));
+            ctx.request_repaint();
         }
     }
 }
@@ -909,6 +977,7 @@ struct MusicStart {
 impl Yuva {
     fn music_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let area = ui.max_rect();
 
         if let Some([x, y, width, height]) = self.music_window_pending.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, height)));
@@ -931,11 +1000,9 @@ impl Yuva {
         if self.settings_open {
             self.handle_settings_keys(&ctx);
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::S)) {
-            self.settings_open = true;
-            self.settings_tab = SettingsTab::General;
+            self.open_settings(SettingsTab::General);
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
-            self.settings_open = true;
-            self.settings_tab = SettingsTab::Controls;
+            self.open_settings(SettingsTab::Controls);
         }
 
         let keys_free = !self.settings_open && !ctx.egui_wants_keyboard_input();
@@ -955,9 +1022,7 @@ impl Yuva {
             }
         }
 
-        if self.settings_open {
-            self.show_settings(&ctx);
-        }
+        self.show_side_panel(&ctx, area);
 
         self.remember_music_window(&ctx);
         self.save_settings_if_changed(&ctx, frame);
@@ -1001,12 +1066,35 @@ const MUSIC_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
 /// The settings as saved, read before the window opens (eframe only hands them
 /// to the app once the window exists, and the window size is needed earlier).
 fn stored_settings() -> Option<Settings> {
-    // The same name eframe uses for its folder (see the viewport's app id below).
-    let app_id = if cfg!(target_os = "linux") { "yuva" } else { "Yuva" };
-    let file = eframe::storage_dir(app_id)?.join("app.ron");
-    let text = fs::read_to_string(file).ok()?;
+    let text = fs::read_to_string(settings_file()?).ok()?;
     let values: std::collections::HashMap<String, String> = ron::from_str(&text).ok()?;
     ron::from_str(values.get(SETTINGS_KEY)?).ok()
+}
+
+fn settings_file() -> Option<PathBuf> {
+    // The same name eframe uses for its folder (see the viewport's app id below).
+    let app_id = if cfg!(target_os = "linux") { "yuva" } else { "Yuva" };
+    Some(eframe::storage_dir(app_id)?.join("app.ron"))
+}
+
+/// A settings file that can't be read any more is about to be replaced by one with the defaults: keep it beside
+/// it as `app.unreadable.ron`, so what was in it isn't gone for good.
+fn keep_unreadable_settings() {
+    let Some(file) = settings_file() else {
+        return;
+    };
+
+    // Another window may be writing it this very moment: look twice.
+    for _ in 0..2 {
+        if !fs::metadata(&file).is_ok_and(|meta| meta.len() > 0) || stored_settings().is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+
+    let copy = file.with_file_name("app.unreadable.ron");
+    tracing::error!(copy = %copy.display(), "The settings can't be read; starting with the defaults");
+    let _ = fs::copy(&file, copy);
 }
 
 impl Yuva {
@@ -1135,6 +1223,7 @@ fn main() -> eframe::Result {
     }));
 
     tracing::info!("Initializing application");
+    keep_unreadable_settings();
 
     if paths.len() > 1 && music_songs.is_none() {
         tracing::warn!(count = paths.len() - 1, "Ignoring additional command-line arguments");

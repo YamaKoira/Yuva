@@ -1,10 +1,12 @@
-//! The Settings window and its folder pickers.
+//! The Settings page (a tab each for the settings, the controls and About), shown
+//! in the side panel (see side_panel.rs), and its folder pickers.
 
 #[allow(unused_imports)]
 use super::*;
 
 impl Yuva {
     pub(crate) fn open_settings(&mut self, tab: SettingsTab) {
+        self.properties = None;
         self.settings_open = true;
         self.settings_tab = tab;
     }
@@ -92,35 +94,34 @@ impl Yuva {
         }
     }
 
-    pub(crate) fn show_settings(&mut self, ctx: &egui::Context) {
-        let mut open = true;
+    /// The page in the side panel. Changes apply (and are saved) at once.
+    pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui) {
         let mut browse: Option<PickTarget> = None;
 
-        let closed = crate::dialog_window::show_detached(
-            ctx,
-            "yuva-settings",
-            "Settings",
-            Vec2::new(560.0, 640.0),
-            true,
-            |ui| {
-              egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    open = false;
-                }
+        let closed = side_panel_header(ui, |ui| {
+            for (tab, name) in [
+                (SettingsTab::General, "Settings"),
+                (SettingsTab::Controls, "Controls"),
+                (SettingsTab::About, "About"),
+            ] {
+                let text = egui::RichText::new(name).size(15.0);
+                ui.selectable_value(&mut self.settings_tab, tab, text);
+            }
+        });
 
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::General, "Settings");
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Controls, "Controls");
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::About, "About");
-                });
-
-                ui.separator();
+        // Each tab keeps its own scroll position.
+        egui::ScrollArea::vertical()
+            .id_salt(("yuva-settings-scroll", self.settings_tab as u8))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Clear of the scroll bar.
+                ui.set_max_width(ui.available_width() - 10.0);
 
                 match self.settings_tab {
                     SettingsTab::General => {
                         ui.strong("Background");
 
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.radio_value(
                                 &mut self.settings.background_style,
                                 BackgroundStyle::Solid,
@@ -136,7 +137,7 @@ impl Yuva {
                         let solid = self.settings.background_style == BackgroundStyle::Solid;
 
                         ui.add_enabled_ui(solid, |ui| {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("Hex color:");
 
                                 ui.add(
@@ -184,7 +185,7 @@ impl Yuva {
                         );
 
                         ui.label("Opens:");
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.radio_value(
                                 &mut self.settings.window_start,
                                 WindowStart::Remember,
@@ -199,7 +200,7 @@ impl Yuva {
                             .on_hover_text("In the middle of the main screen, at the size it last had. Takes effect the next time Yuva starts.");
                         });
                         ui.add_enabled_ui(self.settings.window_start == WindowStart::Centered, |ui| {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("Centered at most:");
                                 ui.add(egui::DragValue::new(&mut self.settings.centered_max_w).range(10.0..=100.0).speed(1.0).suffix(" % wide"));
                                 ui.add(egui::DragValue::new(&mut self.settings.centered_max_h).range(10.0..=100.0).speed(1.0).suffix(" % tall"));
@@ -213,7 +214,7 @@ impl Yuva {
                         ui.add_space(8.0);
                         ui.strong("Started without a file");
                         ui.label("The folder view opens at:");
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.radio_value(&mut self.settings.start_folder, StartFolder::Home, "Home folder");
                             ui.radio_value(&mut self.settings.start_folder, StartFolder::Fixed, "This folder")
                                 .on_hover_text("The folder below");
@@ -224,7 +225,7 @@ impl Yuva {
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.settings.start_folder_path)
-                                        .desired_width(260.0)
+                                        .desired_width(field_width(ui, BROWSE_WIDTH))
                                         .hint_text("Start folder"),
                                 );
 
@@ -241,7 +242,7 @@ impl Yuva {
                             "Smooth large images when zoomed out",
                         );
                         ui.add_enabled_ui(self.settings.smooth_downscaling, |ui| {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.add_space(18.0);
                                 ui.checkbox(
                                     &mut self.settings.hq_downscaling,
@@ -288,7 +289,7 @@ impl Yuva {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.settings.favorites_dir)
-                                    .desired_width(260.0)
+                                    .desired_width(field_width(ui, BROWSE_WIDTH))
                                     .hint_text("Where \"Copy to favorites\" saves"),
                             );
 
@@ -314,7 +315,7 @@ impl Yuva {
                                 ui.label(format!("{label}:"));
                                 ui.add(
                                     egui::TextEdit::singleline(field)
-                                        .desired_width(240.0)
+                                        .desired_width(field_width(ui, BROWSE_WIDTH))
                                         .hint_text(if cfg!(windows) { "Path to the program (.exe)" } else { "Program name or path" }),
                                 );
 
@@ -331,7 +332,7 @@ impl Yuva {
                             ui.label("ffmpeg:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.settings.ffmpeg_path)
-                                    .desired_width(240.0)
+                                    .desired_width(field_width(ui, BROWSE_WIDTH))
                                     .hint_text(if cfg!(windows) { "empty = PATH or next to yuva.exe" } else { "empty = PATH or next to yuva" }),
                             );
 
@@ -351,7 +352,7 @@ impl Yuva {
                             "Wrap around at the first and last image",
                         );
 
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label("Sort by:");
                             ui.radio_value(&mut self.settings.sort_by, SortBy::Filename, "Filename");
                             ui.radio_value(&mut self.settings.sort_by, SortBy::FileType, "File type");
@@ -367,7 +368,7 @@ impl Yuva {
                             ui.strong("Dragging out");
                             ui.label("Right-click while dragging toggles copy / move:");
 
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.radio_value(&mut self.settings.drag_toggle, DragToggle::Off, "Off");
                                 ui.radio_value(
                                     &mut self.settings.drag_toggle,
@@ -417,7 +418,7 @@ impl Yuva {
                                     egui::TextEdit::singleline(
                                         &mut self.settings.video_extra_options,
                                     )
-                                    .desired_width(280.0)
+                                    .desired_width(field_width(ui, 0.0))
                                     .hint_text("e.g. audio-buffer=0.05 hr-seek=no"),
                                 );
                             });
@@ -430,63 +431,62 @@ impl Yuva {
                         }
                     }
                     SettingsTab::Controls => {
-                        egui::Grid::new("controls-grid")
-                            .num_columns(2)
-                            .striped(true)
-                            .spacing([24.0, 6.0])
-                            .show(ui, |ui| {
-                                let extra: &[(&str, &str)] =
-                                    if video::ENABLED { VIDEO_CONTROLS } else { &[] };
+                        controls_section(ui, "controls-grid", CONTROLS);
 
-                                for (keys, action) in CONTROLS.iter().chain(extra.iter()) {
-                                    ui.strong(*keys);
-                                    ui.label(*action);
-                                    ui.end_row();
-                                }
+                        if video::ENABLED {
+                            ui.add_space(12.0);
+                            ui.label(egui::RichText::new("Videos").strong().size(15.0));
+                            ui.add_space(4.0);
+                            controls_section(ui, "controls-grid-video", VIDEO_CONTROLS);
 
-                                // Music mode in the same grid, so the columns line up.
-                                if video::ENABLED {
-                                    ui.add_space(6.0);
-                                    ui.end_row();
-                                    ui.label(egui::RichText::new("Music mode").strong().size(15.0));
-                                    ui.label("(Yuva started with sound files)");
-                                    ui.end_row();
-
-                                    for (keys, action) in MUSIC_CONTROLS {
-                                        ui.strong(*keys);
-                                        ui.label(*action);
-                                        ui.end_row();
-                                    }
-                                }
-                            });
+                            ui.add_space(12.0);
+                            ui.label(egui::RichText::new("Music mode").strong().size(15.0));
+                            ui.label("(Yuva started with sound files)");
+                            ui.add_space(4.0);
+                            controls_section(ui, "controls-grid-music", MUSIC_CONTROLS);
+                        }
                     }
-                    SettingsTab::About => {
-                        ui.heading(format!("Yuva version {VERSION}"));
-                    }
+                    SettingsTab::About => self.about_page(ui),
                 }
-              });
-            },
-        );
+
+                ui.add_space(12.0);
+            });
 
         if let Some(target) = browse {
-            self.pick_path(ctx, target);
+            let ctx = ui.ctx().clone();
+            self.pick_path(&ctx, target);
         }
 
         if closed {
-            open = false;
-        }
-
-        if !open {
-            self.settings_open = false;
+            self.close_side_panel();
         }
     }
 
-    /// Keys while the settings window is open (the rest of the app is paused).
+    fn about_page(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+
+        ui.horizontal(|ui| {
+            if let Some(icon) = self.app_icon(ui.ctx()) {
+                ui.add(egui::Image::new((icon, Vec2::splat(48.0))));
+                ui.add_space(6.0);
+            }
+
+            ui.vertical(|ui| {
+                ui.heading("Yuva");
+                ui.label(format!("Version {VERSION}"));
+            });
+        });
+
+        ui.add_space(10.0);
+        ui.label("An image viewer that is nothing but the image.");
+    }
+
+    /// Keys while the settings are open (the rest of the app is paused).
     pub(crate) fn handle_settings_keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
 
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.settings_open = false;
+            self.close_side_panel();
             return;
         }
 
@@ -496,7 +496,44 @@ impl Yuva {
 
         // Typing in a text field must not trigger shortcuts.
         if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::S)) {
-            self.settings_open = false;
+            self.close_side_panel();
         }
     }
+}
+
+/// Room kept after a path field for its Browse button.
+const BROWSE_WIDTH: f32 = 84.0;
+
+/// The rest of the row, less `keep`: as much of a long path as fits.
+fn field_width(ui: &egui::Ui, keep: f32) -> f32 {
+    (ui.available_width() - keep).max(100.0)
+}
+
+/// Keys and what they do, in two columns that wrap.
+fn controls_section(ui: &mut egui::Ui, id: &str, controls: &[(&str, &str)]) {
+    const GAP: f32 = 16.0;
+
+    let keys_width = ((ui.available_width() - GAP) * 0.42).floor();
+    let action_width = ui.available_width() - GAP - keys_width;
+
+    egui::Grid::new(id)
+        .num_columns(2)
+        .striped(true)
+        .min_col_width(keys_width)
+        .max_col_width(action_width)
+        .spacing([GAP, 6.0])
+        .show(ui, |ui| {
+            for (keys, action) in controls {
+                // Both from the top, whichever of the two is longer.
+                ui.vertical(|ui| {
+                    ui.set_max_width(keys_width);
+                    ui.strong(*keys);
+                });
+                ui.vertical(|ui| {
+                    ui.set_max_width(action_width);
+                    ui.label(*action);
+                });
+                ui.end_row();
+            }
+        });
 }

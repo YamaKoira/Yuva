@@ -48,7 +48,8 @@ fn dir() -> PathBuf {
 /// A message from Yile: the path, nothing else.
 fn deliver(bytes: &[u8], tx: &Sender<PathBuf>, ctx: &egui::Context) {
     let text = String::from_utf8_lossy(bytes);
-    let text = text.trim();
+    // Only the line's end: a name may start or end with a space (on Linux).
+    let text = text.trim_matches(['\r', '\n', '\0']);
 
     if !text.is_empty() && tx.send(PathBuf::from(text)).is_ok() {
         ctx.request_repaint();

@@ -36,7 +36,12 @@ impl Default for EditPanel {
 /// first row keeps clear of it with `CLOSE_ROOM`). True when clicked.
 pub(crate) fn close_button(ui: &mut egui::Ui) -> bool {
     let rect = Rect::from_min_size(Pos2::new(ui.max_rect().right() - 22.0, ui.max_rect().top()), Vec2::splat(22.0));
-    let response = ui.interact(rect, egui::Id::new("yuva-edit-panel-close"), egui::Sense::click());
+    close_x(ui, rect, egui::Id::new("yuva-edit-panel-close"))
+}
+
+/// A panel's X in `rect` (also the side panel's). True when clicked.
+pub(crate) fn close_x(ui: &mut egui::Ui, rect: Rect, id: egui::Id) -> bool {
+    let response = ui.interact(rect, id, egui::Sense::click());
     let color = if response.hovered() {
         ui.painter().rect_filled(rect, 5.0, egui::Color32::from_white_alpha(30));
         egui::Color32::WHITE

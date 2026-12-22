@@ -1,4 +1,4 @@
-//! The Properties window: reading and describing a file.
+//! For the Properties page: reading and describing a file.
 
 #[allow(unused_imports)]
 use super::*;
@@ -122,10 +122,4 @@ pub(crate) fn read_properties(path: &Path, animation: Option<String>) -> FilePro
     }
 
     properties
-}
-
-pub(crate) fn properties_row(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.strong(label);
-    ui.label(value);
-    ui.end_row();
 }

@@ -73,9 +73,11 @@ fn transfer_one(source: &Path, dest: &Path, moving: bool) -> Result<Option<PathB
         return Err("Can't copy a drive".to_owned());
     };
 
-    if !source.exists() {
+    // A link to a folder counts as the link it is, not as a folder.
+    let Ok(meta) = fs::symlink_metadata(source) else {
         return Err(format!("{} no longer exists", source.display()));
-    }
+    };
+    let is_dir = meta.is_dir();
 
     let same_folder = source.parent().is_some_and(|parent| same_path(parent, dest));
     if moving && same_folder {
@@ -83,27 +85,156 @@ fn transfer_one(source: &Path, dest: &Path, moving: bool) -> Result<Option<PathB
     }
 
     // A folder into itself (or one of its own subfolders) would never end.
-    if source.is_dir() && is_inside(dest, source) {
+    if is_dir && is_inside(dest, source) {
         return Err(format!("Can't put \"{}\" inside itself", name.to_string_lossy()));
     }
 
-    let target = unique_target(dest, &name.to_string_lossy(), source.is_dir());
+    let target = unique_target(dest, &name.to_string_lossy(), is_dir);
 
     if moving {
-        move_path(source, &target).map_err(|error| error.to_string())?;
-    } else if source.is_dir() {
-        copy_dir(source, &target).map_err(|error| error.to_string())?;
-    } else {
-        fs::copy(source, &target).map_err(|error| error.to_string())?;
+        match fs::rename(source, &target) {
+            Ok(()) => return Ok(Some(target)),
+            // Another drive: copied below, and the original goes once all of it has arrived.
+            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
+            // In use, no permission...: copying it would only leave it in both places.
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+
+    let mut copy = TreeCopy { moving, ..TreeCopy::default() };
+    copy.item(source, &target);
+
+    if let Some(error) = copy.first_error {
+        // One file that can't be read doesn't stop the rest, but then nothing is removed.
+        return Err(match copy.failed {
+            1 => error,
+            failed => format!("{failed} items couldn't be copied: {error}"),
+        });
+    }
+
+    if moving {
+        copy.remove_originals()
+            .map_err(|error| format!("Copied, but the original couldn't be removed: {error}"))?;
     }
 
     Ok(Some(target))
 }
 
+/// Copies a file or a whole folder, remembering what arrived.
+#[derive(Default)]
+struct TreeCopy {
+    moving: bool,
+    failed: usize,
+    first_error: Option<String>,
+    /// The originals, in the order they were copied (a folder after what's in it).
+    done: Vec<(PathBuf, bool)>,
+}
+
+impl TreeCopy {
+    fn item(&mut self, from: &Path, to: &Path) {
+        if let Err(error) = self.try_item(from, to) {
+            self.failed += 1;
+            self.first_error.get_or_insert_with(|| format!("{}: {error}", from.display()));
+        }
+    }
+
+    fn try_item(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        let kind = fs::symlink_metadata(from)?.file_type();
+
+        if kind.is_symlink() {
+            copy_link(from, to)?;
+            self.done.push((from.to_path_buf(), false));
+        } else if kind.is_dir() {
+            fs::create_dir(to)?;
+
+            for entry in fs::read_dir(from)? {
+                let entry = entry?;
+                self.item(&entry.path(), &to.join(entry.file_name()));
+            }
+
+            self.done.push((from.to_path_buf(), true));
+        } else {
+            copy_file(from, to, self.moving)?;
+            self.done.push((from.to_path_buf(), false));
+        }
+
+        Ok(())
+    }
+
+    /// After a move: only what was copied goes. A file that turned up meanwhile stays, with its folder.
+    fn remove_originals(&self) -> io::Result<()> {
+        for (path, is_dir) in &self.done {
+            if *is_dir {
+                fs::remove_dir(path)?;
+            } else {
+                remove_file_or_link(path)?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Copies one file under a temporary name first, so a full drive or closing Yuva in the middle can't leave a half
+/// file that looks finished. The modified date is kept. `settle`: on the disk before returning (the original is
+/// about to be removed).
+pub(crate) fn copy_file(from: &Path, to: &Path, settle: bool) -> io::Result<()> {
+    let mut part = to.as_os_str().to_os_string();
+    part.push(".yuva-part");
+    let part = PathBuf::from(part);
+
+    let copy = || -> io::Result<()> {
+        fs::copy(from, &part)?;
+
+        // Windows keeps the date by itself (and a read-only copy couldn't be opened for this).
+        if !cfg!(windows) || settle {
+            match fs::OpenOptions::new().write(true).open(&part) {
+                Ok(file) => {
+                    if let Ok(modified) = fs::metadata(from).and_then(|meta| meta.modified()) {
+                        let _ = file.set_modified(modified);
+                    }
+                    if settle {
+                        file.sync_all()?;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        crate::files::replace_file(&part, to)
+    };
+
+    copy().inspect_err(|_| {
+        let _ = fs::remove_file(&part);
+    })
+}
+
+/// A link is copied as a link, never followed (it could lead back into the folder being copied).
+fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    let leads_to = fs::read_link(from)?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        if from.is_dir() { symlink_dir(leads_to, to) } else { symlink_file(leads_to, to) }
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(leads_to, to)
+}
+
+fn remove_file_or_link(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        // On Windows a link to a folder is removed like a folder.
+        Err(_) if cfg!(windows) && path.is_dir() => fs::remove_dir(path),
+        result => result,
+    }
+}
+
 /// `name` in `dir`, or "name (2).ext", "name (3).ext"… if it's taken.
 pub(crate) fn unique_target(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     let first = dir.join(name);
-    if !first.exists() {
+    if !crate::files::name_taken(&first) {
         return first;
     }
 
@@ -120,42 +251,8 @@ pub(crate) fn unique_target(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
 
     (2..)
         .map(|n| dir.join(format!("{stem} ({n}){extension}")))
-        .find(|candidate| !candidate.exists())
+        .find(|candidate| !crate::files::name_taken(candidate))
         .unwrap_or(first)
-}
-
-fn move_path(source: &Path, target: &Path) -> io::Result<()> {
-    match fs::rename(source, target) {
-        Ok(()) => Ok(()),
-        // Another drive: copy, then remove the original.
-        Err(_) => {
-            if source.is_dir() {
-                copy_dir(source, target)?;
-                fs::remove_dir_all(source)
-            } else {
-                fs::copy(source, target)?;
-                fs::remove_file(source)
-            }
-        }
-    }
-}
-
-fn copy_dir(source: &Path, target: &Path) -> io::Result<()> {
-    fs::create_dir(target)?;
-
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let from = entry.path();
-        let to = target.join(entry.file_name());
-
-        if entry.file_type()?.is_dir() {
-            copy_dir(&from, &to)?;
-        } else {
-            fs::copy(&from, &to)?;
-        }
-    }
-
-    Ok(())
 }
 
 fn normalized(path: &Path) -> String {
@@ -421,5 +518,88 @@ mod imp {
 
     pub(super) fn paste_keys_down() -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yuva-ops-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn copies_a_folder_and_numbers_duplicates() {
+        let dir = folder("copy");
+        let (from, to) = (dir.join("Trip"), dir.join("to"));
+        fs::create_dir_all(from.join("sub/empty")).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        fs::write(from.join("a.txt"), b"a").unwrap();
+        fs::write(from.join("sub/b.txt"), b"bb").unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::OpenOptions::new().write(true).open(from.join("a.txt")).unwrap().set_modified(old).unwrap();
+
+        assert_eq!(transfer_one(&from, &to, false).unwrap(), Some(to.join("Trip")));
+        assert_eq!(transfer_one(&from, &to, false).unwrap(), Some(to.join("Trip (2)")));
+        assert_eq!(fs::read(to.join("Trip/sub/b.txt")).unwrap(), b"bb");
+        assert!(to.join("Trip/sub/empty").is_dir());
+        assert_eq!(fs::metadata(to.join("Trip/a.txt")).unwrap().modified().unwrap(), old);
+        assert!(from.join("a.txt").exists());
+
+        // Into itself, or moved to where it already is.
+        assert!(transfer_one(&from, &from.join("sub"), false).is_err());
+        assert_eq!(transfer_one(&from, &dir, true).unwrap(), None);
+        // Copied next to itself: a duplicate.
+        assert_eq!(transfer_one(&to.join("Trip (2)"), &to, false).unwrap(), Some(to.join("Trip (3)")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_move_across_drives_removes_only_what_arrived() {
+        let dir = folder("move");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        fs::create_dir_all(from.join("sub")).unwrap();
+        fs::write(from.join("a.txt"), b"a").unwrap();
+        fs::write(from.join("sub/b.txt"), b"b").unwrap();
+
+        let mut copy = TreeCopy { moving: true, ..TreeCopy::default() };
+        copy.item(&from, &to);
+        assert_eq!(copy.failed, 0);
+        // Saved into the folder while it was being copied.
+        fs::write(from.join("sub/new.txt"), b"new").unwrap();
+        assert!(copy.remove_originals().is_err());
+        assert!(from.join("sub/new.txt").exists());
+        assert_eq!(fs::read(to.join("sub/b.txt")).unwrap(), b"b");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_copied_as_links() {
+        let dir = folder("links");
+        let from = dir.join("from");
+        fs::create_dir_all(&from).unwrap();
+        std::os::unix::fs::symlink(&from, from.join("loop")).unwrap();
+        std::os::unix::fs::symlink("nowhere", from.join("dangling")).unwrap();
+        let to = dir.join("to");
+        fs::create_dir_all(&to).unwrap();
+        std::os::unix::fs::symlink("nowhere", to.join("from")).unwrap();
+
+        assert_eq!(transfer_one(&from, &to, false).unwrap(), Some(to.join("from (2)")));
+        assert_eq!(fs::read_link(to.join("from (2)/loop")).unwrap(), from);
+        assert!(fs::symlink_metadata(to.join("from (2)/dangling")).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_nothing_behind() {
+        let dir = folder("failed");
+        assert!(copy_file(&dir.join("missing"), &dir.join("target"), false).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

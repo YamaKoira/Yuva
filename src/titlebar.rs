@@ -23,7 +23,7 @@ const FADE_IN: f32 = 0.12;
 const FADE_OUT: f32 = 0.08;
 
 /// Width of the invisible resize grips along the window edges, and the corners.
-const EDGE: f32 = 5.0;
+pub(crate) const EDGE: f32 = 5.0;
 const CORNER: f32 = 14.0;
 
 /// Width of the minimise / maximise / close buttons.
@@ -162,8 +162,11 @@ impl Yuva {
             // While cropping, the top of the picture belongs to the crop box: the bar doesn't come in
             // at all (not even when a drag goes past the window's top edge). L still locks it in place.
             let cropping = self.crop_active();
+            // The side panel hangs below the bar, so the bar stays while the panel is out.
+            let side_panel = self.side_page().is_some();
 
             self.titlebar.revealed = match pointer {
+                _ if side_panel => true,
                 _ if cropping => false,
                 // On the pill with the bar showing: keep it (so the pin can be clicked). With the bar
                 // hidden, the pill can show on its own; the top edge still brings the bar in.
@@ -203,9 +206,29 @@ impl Yuva {
 
         // Without the system frame the edges need their own resize grips
         // (not while cropping: the crop box's edges come first then).
-        if !maximized && !self.crop_active() {
+        if self.window_has_grips(ctx) {
             resize_grips(ui, ctx, full);
         }
+    }
+
+    /// Yuva's icon, as a texture (made the first time it's wanted).
+    pub(crate) fn app_icon(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+        if self.titlebar.icon.is_none() {
+            self.titlebar.icon = window_icon().map(|icon| {
+                let image = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+                ctx.load_texture("yuva-titlebar-icon", image, egui::TextureOptions::LINEAR)
+            });
+        }
+
+        self.titlebar.icon.as_ref().map(TextureHandle::id)
+    }
+
+    /// Yuva's own resize grips are in use along the window's edges.
+    pub(crate) fn window_has_grips(&self, ctx: &egui::Context) -> bool {
+        !self.settings.system_titlebar
+            && !window_fullscreen(ctx)
+            && !ctx.input(|i| i.viewport().maximized == Some(true))
+            && !self.crop_active()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -304,17 +327,10 @@ impl Yuva {
         }
 
         // Icon and title.
-        if self.titlebar.icon.is_none() {
-            self.titlebar.icon = window_icon().map(|icon| {
-                let image = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
-                ctx.load_texture("yuva-titlebar-icon", image, egui::TextureOptions::LINEAR)
-            });
-        }
-
         let mut title_left = bar.left() + 10.0;
-        if let Some(icon) = &self.titlebar.icon {
+        if let Some(icon) = self.app_icon(ctx) {
             let rect = Rect::from_center_size(Pos2::new(title_left + 9.0, bar.center().y), Vec2::splat(18.0));
-            painter.image(icon.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), fade(egui::Color32::WHITE));
+            painter.image(icon, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), fade(egui::Color32::WHITE));
             title_left += 26.0;
         }
 

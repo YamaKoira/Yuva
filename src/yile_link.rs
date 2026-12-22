@@ -3,21 +3,14 @@
 //! file's drive (see ycore.rs; otherwise in Yile's own data folders), and the formats below match Yile's exactly,
 //! so the two programs can use the same folders.
 
-use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-struct TrashItem {
-    stored: String,
-    orig: String,
-    deleted: u64,
-    is_dir: bool,
-}
 
 static TRASH_LOCK: Mutex<()> = Mutex::new(());
 
@@ -63,39 +56,125 @@ fn hide(path: &Path) {
     let _ = path;
 }
 
-fn unique_path(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
-    let first = dir.join(name);
-    if fs::symlink_metadata(&first).is_err() {
-        return first;
+const INDEX: &str = ".index.json";
+
+/// The root of the drive a trash folder is on (`H:\` for `H:\.ycore\trash`). None for the local one.
+fn root_of(trash: &Path) -> Option<&Path> {
+    trash.parent().filter(|p| p.file_name().is_some_and(|n| n == crate::ycore::NAME)).and_then(Path::parent)
+}
+
+/// `path` below its drive's root, with forward slashes: still right when the drive gets another letter, is mounted
+/// somewhere else or is used from the other system. None on the system drive.
+fn rel_of(trash: &Path, path: &Path) -> Option<String> {
+    let parts: Vec<String> = path.strip_prefix(root_of(trash)?).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// A free name in the trash: not there, not in `taken` (lowercased names given out in this round), and never one of
+/// the trash's own files' (a file called ".index.json" would be overwritten by the index).
+fn free_in_trash(dir: &Path, name: &str, is_dir: bool, taken: &HashSet<String>) -> String {
+    let name = if name.to_lowercase().starts_with(".index.") { format!("_{name}") } else { name.to_owned() };
+    let free = |name: &str| !taken.contains(&name.to_lowercase()) && fs::symlink_metadata(dir.join(name)).is_err();
+    if free(&name) {
+        return name;
     }
     let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 && !is_dir => (name[..i].to_owned(), name[i..].to_owned()),
-        _ => (name.to_owned(), String::new()),
+        Some(i) if i > 0 && !is_dir => name.split_at(i),
+        _ => (name.as_str(), ""),
     };
     let mut n = 2;
     loop {
-        let candidate = dir.join(format!("{stem} ({n}){ext}"));
-        if fs::symlink_metadata(&candidate).is_err() {
+        let candidate = format!("{stem} ({n}){ext}");
+        if free(&candidate) {
             return candidate;
         }
         n += 1;
     }
 }
 
-/// Moves one file into Yile's trash (a rename on the same drive, so it is instant) and records where it came from.
-pub(crate) fn trash_file(path: &Path) -> Result<(), String> {
-    let _guard = TRASH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
 
-    let trash = trash_dir_for(path);
+/// The index, for changing it (the lock is held). Entries stay as they were written, so whatever a newer Yile notes
+/// in them is kept. An index that is there but can't be read is never written over: it's set aside (as Yile does),
+/// and a new one starts.
+fn load_index(trash: &Path) -> Vec<Value> {
+    let path = trash.join(INDEX);
+    let items = match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<Vec<Value>>(&text).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    };
+    items.unwrap_or_else(|| {
+        let _ = fs::rename(&path, trash.join(format!(".index.damaged-{}.json", now())));
+        Vec::new()
+    })
+}
+
+fn save_index(trash: &Path, items: &[Value]) -> Result<(), String> {
+    use std::io::Write;
+
+    // Per process, so Yuva and a Yile window never write the same temporary file.
+    let tmp = trash.join(format!(".index.{}.tmp", std::process::id()));
+    let text = serde_json::to_string_pretty(items).map_err(|error| error.to_string())?;
+    let write = || -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        // On the disk before it takes the old one's place: a power cut must not leave an empty index.
+        file.sync_all()?;
+        drop(file);
+        crate::files::replace_file(&tmp, &trash.join(INDEX))
+    };
+    write().map_err(|error| {
+        let _ = fs::remove_file(&tmp);
+        error.to_string()
+    })
+}
+
+/// One file into Yile's trash (see [`trash_files`]).
+pub(crate) fn trash_file(path: &Path) -> Result<(), String> {
+    trash_files(&[path.to_path_buf()]).pop().unwrap_or(Ok(()))
+}
+
+/// Moves files into Yile's trash (a rename on the same drive, so it is instant) and records where they came from.
+/// One result per path, in the same order.
+pub(crate) fn trash_files(paths: &[PathBuf]) -> Vec<Result<(), String>> {
+    let _guard = TRASH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut results: Vec<Result<(), String>> = paths.iter().map(|_| Ok(())).collect();
+
+    // Usually one trash folder; more when the files are on different drives.
+    let mut by_trash: Vec<(PathBuf, Vec<usize>)> = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let trash = trash_dir_for(path);
+        match by_trash.iter_mut().find(|(dir, _)| *dir == trash) {
+            Some((_, list)) => list.push(index),
+            None => by_trash.push((trash, vec![index])),
+        }
+    }
+
+    for (trash, list) in by_trash {
+        if let Err(error) = trash_into(&trash, paths, &list, &mut results) {
+            for index in list {
+                results[index] = Err(error.clone());
+            }
+        }
+    }
+
+    results
+}
+
+/// Err: nothing was moved into this trash folder.
+fn trash_into(trash: &Path, paths: &[PathBuf], list: &[usize], results: &mut [Result<(), String>]) -> Result<(), String> {
     let fresh = !trash.exists();
-    fs::create_dir_all(&trash)
+    fs::create_dir_all(trash)
         .map_err(|error| format!("Couldn't create the trash folder ({}): {error}", trash.display()))?;
     if fresh {
-        if let Some(yuva) = trash
+        if let Some(store) = trash
             .parent()
             .filter(|p| p.file_name().is_some_and(|n| n == crate::ycore::NAME))
         {
-            hide(yuva);
+            hide(store);
         }
     }
 
@@ -108,56 +187,62 @@ pub(crate) fn trash_file(path: &Path) -> Result<(), String> {
         .truncate(false)
         .open(trash.join(".index.lock"))
         .map_err(|error| format!("Couldn't open the trash's lock: {error}"))?;
-    lock.lock()
-        .map_err(|error| format!("Couldn't lock the trash: {error}"))?;
+    match lock.lock() {
+        Ok(()) => {}
+        // A filesystem without locks: carry on without, rather than not having a trash there at all.
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {}
+        Err(error) => return Err(format!("Couldn't lock the trash: {error}")),
+    }
 
-    let index_path = trash.join(".index.json");
-    let mut items: Vec<TrashItem> = match fs::read_to_string(&index_path) {
-        Ok(text) => match serde_json::from_str::<Vec<serde_json::Value>>(&text) {
-            // Single entries Yuva doesn't understand are skipped, not fatal.
-            Ok(values) => values
-                .into_iter()
-                .filter_map(|v| serde_json::from_value(v).ok())
-                .collect(),
-            // Damaged: never written over. Kept beside it (as Yile does), and a new list starts.
-            Err(_) => {
-                let secs = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let _ = fs::rename(&index_path, trash.join(format!(".index.damaged-{secs}.json")));
-                Vec::new()
-            }
-        },
-        Err(_) => Vec::new(),
-    };
+    let stored_as = |item: &Value, name: &str| item.get("stored").and_then(Value::as_str) == Some(name);
+    let mut items = load_index(trash);
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut plan: Vec<(usize, String)> = Vec::new();
 
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .ok_or("This path has no file name.")?;
-    let is_dir = path.is_dir();
-    let target = unique_path(&trash, &name, is_dir);
-    fs::rename(path, &target).map_err(|error| error.to_string())?;
+    // First where everything comes from, then the moving: a crash or a full drive in between can't leave files in the
+    // trash that nobody knows the place of any more. (An entry too many does no harm.)
+    for &index in list {
+        let path = &paths[index];
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            results[index] = Err("This path has no file name.".to_owned());
+            continue;
+        };
+        let is_dir = path.is_dir();
+        let stored = free_in_trash(trash, &name, is_dir, &taken);
+        let mut item = json!({
+            "stored": stored,
+            "orig": path.to_string_lossy(),
+            "deleted": now(),
+            "is_dir": is_dir,
+        });
+        if let Some(rel) = rel_of(trash, path) {
+            item["rel"] = json!(rel);
+        }
 
-    items.push(TrashItem {
-        stored: target
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        orig: path.to_string_lossy().into_owned(),
-        deleted: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-        is_dir,
-    });
+        taken.insert(stored.to_lowercase());
+        // An old entry with this name is of something that left the trash some other way.
+        items.retain(|old| !stored_as(old, &stored));
+        items.push(item);
+        plan.push((index, stored));
+    }
 
-    // Per process, so Yuva and a Yile window never write the same temporary file.
-    let tmp = trash.join(format!(".index.{}.tmp", std::process::id()));
-    let json = serde_json::to_string_pretty(&items).map_err(|error| error.to_string())?;
-    fs::write(&tmp, json).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, &index_path).map_err(|error| error.to_string())
+    save_index(trash, &items)
+        .map_err(|error| format!("Not moved to the trash: couldn't note where it came from ({error})"))?;
+
+    let mut failed: Vec<String> = Vec::new();
+    for (index, stored) in plan {
+        if let Err(error) = fs::rename(&paths[index], trash.join(&stored)) {
+            results[index] = Err(error.to_string());
+            failed.push(stored);
+        }
+    }
+
+    if !failed.is_empty() {
+        items.retain(|item| !failed.iter().any(|name| stored_as(item, name)));
+        let _ = save_index(trash, &items);
+    }
+
+    Ok(())
 }
 
 /// Stable FNV-1a key from the drive-relative path, modification time and size (identical to Yile's).
@@ -210,4 +295,65 @@ pub(crate) fn cached_thumbnail(path: &Path) -> Option<eframe::egui::ColorImage> 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yuva-trash-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn index(trash: &Path) -> Vec<Value> {
+        serde_json::from_str(&fs::read_to_string(trash.join(INDEX)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn several_files_go_in_and_newer_notes_are_kept() {
+        let dir = folder("several");
+        let trash = dir.join(crate::ycore::NAME).join("trash");
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join("old.png"), b"old").unwrap();
+        fs::write(trash.join(INDEX), r#"[{"stored":"old.png","orig":"X:\\old.png","deleted":1,"is_dir":false,"rel":"old.png","later":7},{"odd":true}]"#).unwrap();
+
+        let paths: Vec<PathBuf> = ["a/x.png", "b/x.png", "gone.png", "a/.index.json"].iter().map(|p| dir.join(p)).collect();
+        for path in [&paths[0], &paths[1], &paths[3]] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, path.to_string_lossy().as_bytes()).unwrap();
+        }
+
+        let mut results = vec![Ok(()), Ok(()), Ok(()), Ok(())];
+        trash_into(&trash, &paths, &[0, 1, 2, 3], &mut results).unwrap();
+        assert_eq!(results.iter().map(Result::is_ok).collect::<Vec<_>>(), [true, true, false, true]);
+
+        let items = index(&trash);
+        assert_eq!(items.len(), 5, "{items:?}");
+        assert_eq!(items[0]["later"], 7);
+        assert_eq!(items[1]["odd"], true);
+        assert_eq!(items[2]["rel"], "a/x.png");
+        assert_eq!(items[3]["stored"], "x (2).png");
+        assert_eq!(items[4]["stored"], "_.index.json");
+        assert_eq!(fs::read_to_string(trash.join("x (2).png")).unwrap(), paths[1].to_string_lossy());
+        assert!(!paths[0].exists() && !paths[3].exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_index_is_set_aside() {
+        let dir = folder("damaged");
+        fs::write(dir.join(INDEX), b"[{\"stored\": \"a").unwrap();
+        let file = dir.join("photo.jpg.src");
+        fs::write(&file, b"x").unwrap();
+        // Its own folder as the trash: only the index matters here.
+        let mut results = vec![Ok(())];
+        trash_into(&dir, &[file], &[0], &mut results).unwrap();
+        assert!(results[0].is_ok());
+        assert_eq!(index(&dir).len(), 1);
+        assert!(fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".index.damaged-")));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

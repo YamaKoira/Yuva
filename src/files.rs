@@ -293,6 +293,46 @@ pub(crate) fn normalize_path(path: PathBuf) -> PathBuf {
     path
 }
 
+/// Puts a freshly written file in the place of the old one. Windows refuses that for the moment something else (an
+/// antivirus, the search indexer, Yile making a thumbnail) is looking at the old file: tried a few times.
+pub(crate) fn replace_file(new: &Path, old: &Path) -> std::io::Result<()> {
+    let mut tries = if cfg!(windows) { 8 } else { 1 };
+    loop {
+        tries -= 1;
+        match fs::rename(new, old) {
+            Err(error)
+                if tries > 0
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(32 | 33))) =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Something has this name already (a link that leads nowhere counts too).
+pub(crate) fn name_taken(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Takes the first free name of `names` by making an empty file there, so nothing else (another Yuva, a download)
+/// can get the name before the real contents are written over it.
+pub(crate) fn claim_name(names: impl Iterator<Item = PathBuf>) -> std::io::Result<PathBuf> {
+    for name in names {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&name) {
+            Ok(_) => return Ok(name),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // A folder with that name answers "access denied" on Windows.
+            Err(_) if name_taken(&name) => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 pub(crate) fn directory_images(path: &Path) -> Vec<PathBuf> {
     let directory = path
         .parent()

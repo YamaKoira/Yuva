@@ -29,16 +29,19 @@ For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.co
 - **Animated images.** GIF, APNG and animated WebP files play in the viewer.
 - **Useful file operations.** Rename files, move them to the Recycle Bin, or permanently delete them after confirmation.
 - **Favorites.** Copy the current file into a configurable favorites folder without silently overwriting an existing file.
-- **Rotate and save.** Rotate JPEGs by updating their EXIF orientation and rotate PNG pixels directly. Rotation-to-disk is currently supported for JPEG and PNG.
+- **Rotate and save.** Rotate JPEGs by updating their EXIF orientation (nothing else in the file changes) and rotate PNG pixels directly. Rotation-to-disk is currently supported for JPEG and PNG.
 - **Crop.** Press **C** (or right-click > Crop, under the icons) to draw a box on an image and save it as `name-crop.ext` next to the original (`name-crop (1).ext` and so on if that exists). Pixel-exact; JPEG is saved at quality 95. GIFs and animated PNGs are cropped through ffmpeg with every frame's timing kept (animated WebP: convert it to GIF first). Video files can also be cropped.
 - **High-quality smoothing.** When a big image is zoomed out, Yuva resamples it to exactly the size on screen with a Lanczos filter a moment after you stop zooming, so fine lines stay clean instead of turning jaggy.
-- **Image details.** Inspect file properties, dimensions, format, and available metadata.
+- **Image details.** Inspect file properties, dimensions, format, and available metadata. Left / Right still browse while Properties is open, and the details follow.
+- **Settings, controls, About and Properties slide in from the right**, over the picture, instead of opening windows. A click beside the panel, its X or Esc slides it out again.
 - **Adjustable background.** Choose a solid background colour or a checkerboard for transparency.
 - **Open in external editor.** Configure an image editor and a video editor and launch the current file in them (right-click > File operation).
-- **Persistent settings.** Yuva remembers its settings between runs.
+- **Persistent settings.** Yuva remembers its settings between runs. Several windows open at once keep each other's changes.
+- **Pictures stay current.** A picture that another program saves over (an image editor, say) is shown again as it is now, at the same zoom.
 - **Started without a file**, Yuva opens the folder view, at your home folder, a folder you choose, or wherever it was last (Settings > General > Started without a file).
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off. The pointer hides after a moment over a playing video.
 - **File size at a glance.** Hover the bottom-left corner to see the file's size. On videos, right-click > **Compress** (or **K**) makes a Discord-sized copy of the whole video with a progress bar in the corner, no Editor needed; Settings can have it copied to the clipboard when done.
+- **Follow Yile.** Switched on in a window (right-click a picture, or the button in the folder view and in an empty window), Yuva shows whatever you select in [Yile](https://github.com/YamaKoira/Yile). Only that window, and only until it closes.
 - **Same order as Yile.** Settings > Sort by > **Same as Yile** lists each folder the way [Yile](https://github.com/YamaKoira/Yile) shows it: the sort, direction and grouping Yile remembers for that folder (or its default view), and it follows changes made in Yile.
 - **Music mode.** Started with sound files (from Yile, or "Open with" Yuva in Explorer), Yuva becomes a music player: cover art, title / artist / album, seek bar, shuffle, repeat and volume, with a queue you can reorder. Sound files can also be listed in the folder view and play like videos (Settings > Video > Include audio files).
 - **Clip cutting.** [Yut](https://github.com/YamaKoira/Yut), a video cutter, is built in: the Editor turns the video seek bar into a start/end selector. It only needs ffmpeg (see below).
@@ -78,7 +81,7 @@ Notes for Linux:
 
 - Drag and drop works on Wayland (Plasma is what it's made for): files drag out of Yuva into Dolphin, browsers and chat apps, and drop into it from anywhere. Yuva does this on winit's own Wayland connection (`src/wl_dnd.rs`), and the clipboard with it; `vendor/egui-winit` is eframe's window layer with one small change that makes that possible.
 - Plasma: "Start centered" and tiling new windows over a snapped one work through a short KWin script (Wayland apps can't place their own windows).
-- Dialogs (Settings, Crop, Editor...) open inside Yuva's window: Wayland can't keep a separate dialog above Yuva, so it could get lost behind it.
+- The small dialogs (Rename, delete) open inside Yuva's window: Wayland can't keep a separate dialog above Yuva, so it could get lost behind it.
 - File dialogs (Browse...) go through `xdg-desktop-portal`, so you need a portal backend for your desktop (KDE, GNOME and most others ship one).
 - "Move to Trash" uses the freedesktop trash.
 - Logs are written to `~/.local/state/yuva/logs` and settings to `~/.local/share/yuva`.

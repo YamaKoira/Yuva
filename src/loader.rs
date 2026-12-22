@@ -40,6 +40,8 @@ pub(crate) struct Loader {
     /// so holding an arrow key doesn't decode every image you flew past.
     pub(crate) epoch: Arc<AtomicU64>,
     pub(crate) in_flight: HashSet<PathBuf>,
+    /// Forgotten while being decoded: what comes back may be the file as it was before.
+    outdated: HashSet<PathBuf>,
     /// How many bytes of decoded images to keep around.
     pub(crate) budget: usize,
     /// Least recently used first.
@@ -108,6 +110,7 @@ impl Loader {
             results: result_rx,
             epoch,
             in_flight: HashSet::new(),
+            outdated: HashSet::new(),
             budget: DEFAULT_CACHE_MEGABYTES as usize * 1024 * 1024,
             cache: Vec::new(),
             cache_bytes: 0,
@@ -131,9 +134,15 @@ impl Loader {
         self.epoch.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Returns a cached image and marks it as recently used.
+    /// Returns a cached image and marks it as recently used. Not one that has been saved over since.
     pub(crate) fn get(&mut self, path: &Path) -> Option<Arc<DecodedImage>> {
         let index = self.cache.iter().position(|(cached, _)| cached == path)?;
+
+        if self.cache[index].1.stamp != FileStamp::of(path) {
+            self.forget(path);
+            return None;
+        }
+
         let entry = self.cache.remove(index);
         let image = Arc::clone(&entry.1);
         self.cache.push(entry);
@@ -159,6 +168,14 @@ impl Loader {
     }
 
     pub(crate) fn forget(&mut self, path: &Path) {
+        if self.in_flight.contains(path) {
+            self.outdated.insert(path.to_path_buf());
+        }
+
+        self.uncache(path);
+    }
+
+    fn uncache(&mut self, path: &Path) {
         if let Some(index) = self.cache.iter().position(|(cached, _)| cached == path) {
             let (_, old) = self.cache.remove(index);
             self.cache_bytes = self.cache_bytes.saturating_sub(old.bytes);
@@ -170,7 +187,7 @@ impl Loader {
             return;
         }
 
-        self.forget(&path);
+        self.uncache(&path);
         self.cache_bytes += image.bytes;
         self.cache.push((path, image));
 
@@ -183,8 +200,13 @@ impl Loader {
     pub(crate) fn poll(&mut self) -> Vec<LoadResult> {
         let mut finished = Vec::new();
 
-        while let Ok(result) = self.results.try_recv() {
+        while let Ok(mut result) = self.results.try_recv() {
             self.in_flight.remove(&result.path);
+
+            if self.outdated.remove(&result.path) {
+                // Asked for again if it's still wanted.
+                result.outcome = LoadOutcome::Cancelled;
+            }
 
             if let LoadOutcome::Loaded(image) = &result.outcome {
                 self.insert(result.path.clone(), Arc::clone(image));

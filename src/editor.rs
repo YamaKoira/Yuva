@@ -899,6 +899,28 @@ impl Yuva {
         ctx.request_repaint();
     }
 
+    /// Yuva is closing: tell a running cut to stop...
+    pub(crate) fn cancel_editor_job(&mut self) {
+        if let Some(job) = self.editor.job.as_ref().filter(|job| job.running()) {
+            job.cancel.cancel();
+        }
+    }
+
+    /// ...and wait for it to clear away its half-written file, but not for longer than `at_most`.
+    pub(crate) fn wait_for_editor_job(&mut self, at_most: Duration) {
+        let Some(job) = self.editor.job.as_ref().filter(|job| job.running()) else {
+            return;
+        };
+
+        let until = Instant::now() + at_most;
+
+        while let Ok(event) = job.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if matches!(event, JobEvent::Finished(_)) {
+                return;
+            }
+        }
+    }
+
     /// Collect what the running Yut has printed, and finish up when it ends.
     pub(crate) fn poll_editor_job(&mut self, ctx: &egui::Context) {
         if let Some((name, rx)) = self.editor.copy_task.as_ref() {
@@ -995,7 +1017,15 @@ impl Yuva {
                 // The original goes only after everything worked, and through
                 // Yuva's own delete so the open video is let go of first.
                 if remove != EditRemove::Keep {
-                    self.delete_file(ctx, source, remove == EditRemove::Delete);
+                    let made = created
+                        .as_deref()
+                        .is_some_and(|path| path != source && fs::metadata(path).is_ok_and(|meta| meta.len() > 0));
+
+                    if made {
+                        self.delete_file(ctx, source, remove == EditRemove::Delete);
+                    } else {
+                        tracing::error!(source = %source.display(), "No finished file to be found: keeping the original");
+                    }
                 }
 
                 self.refresh_files(ctx, false);

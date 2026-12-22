@@ -101,8 +101,8 @@ pub(crate) fn copy_to_favorites_dir(source: &Path, favorites: &Path) -> Result<F
     let mut target = favorites.join(name);
     let mut counter = 2;
 
-    while target.exists() {
-        if files_identical(source, &target)? {
+    while name_taken(&target) {
+        if target.is_file() && files_identical(source, &target)? {
             return Ok(FavoriteOutcome::AlreadyThere);
         }
 
@@ -115,16 +115,7 @@ pub(crate) fn copy_to_favorites_dir(source: &Path, favorites: &Path) -> Result<F
         counter += 1;
     }
 
-    let mut part_name = target.clone().into_os_string();
-    part_name.push(".yuva-part");
-    let part = PathBuf::from(part_name);
-
-    fs::copy(source, &part)?;
-
-    if let Err(error) = fs::rename(&part, &target) {
-        let _ = fs::remove_file(&part);
-        return Err(error.into());
-    }
+    crate::gallery_ops::copy_file(source, &target, false)?;
 
     Ok(FavoriteOutcome::Copied)
 }
