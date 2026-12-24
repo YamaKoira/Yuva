@@ -75,9 +75,9 @@ pub fn start_drag_detached(
 ) -> Result<mpsc::Receiver<Result<DetachedDrop, String>>, String> {
     let icon = match image {
         Image::Rgba { width, height, rgba } => wl_dnd::Icon { width, height, rgba, scale: 1 },
-        Image::Raw(_) => wl_dnd::file_card_icon(paths.len(), [224, 96, 140]),
+        Image::Raw(_) => wl_dnd::file_card_icon(paths.len(), [224, 96, 140], false),
     };
-    let ended = wl_dnd::start_drag(&paths, Some(&icon))?;
+    let ended = wl_dnd::start_drag(&paths, Some(&icon), false)?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let outcome = match ended.recv() {

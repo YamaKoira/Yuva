@@ -3,6 +3,13 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Waits for a started program on the side: on Linux it would otherwise stay in the process list, dead, until Yuva closes.
+fn reap(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
 impl Yuva {
     pub(crate) fn request_favorite(&mut self, ctx: &egui::Context) {
         let Some(source) = self.shown_file() else {
@@ -505,7 +512,10 @@ impl Yuva {
         tracing::info!(editor = %editor, path = %path.display(), "Opening in editor");
 
         match std::process::Command::new(&editor).arg(&path).spawn() {
-            Ok(_) => self.set_notice("Opened in editor", NOTICE_SHORT),
+            Ok(child) => {
+                reap(child);
+                self.set_notice("Opened in editor", NOTICE_SHORT);
+            }
             Err(error) => {
                 tracing::error!(editor = %editor, error = %error, "Could not start the editor");
                 self.set_notice("Could not start the editor", NOTICE_ERROR);
@@ -549,7 +559,10 @@ impl Yuva {
             tracing::info!(editor = %editor, count = group.len(), "Opening in editor");
 
             match std::process::Command::new(&editor).args(&group).spawn() {
-                Ok(_) => self.set_notice("Opened in editor", NOTICE_SHORT),
+                Ok(child) => {
+                    reap(child);
+                    self.set_notice("Opened in editor", NOTICE_SHORT);
+                }
                 Err(error) => {
                     tracing::error!(editor = %editor, error = %error, "Could not start the editor");
                     self.set_notice("Could not start the editor", NOTICE_ERROR);
@@ -863,12 +876,13 @@ impl Yuva {
                         command.args(tile::to_args(place));
                     }
                 }
-                if let Err(error) = command.spawn() {
-                    tracing::error!(
+                match command.spawn() {
+                    Ok(child) => reap(child),
+                    Err(error) => tracing::error!(
                         path = %path.display(),
                         error = %error,
                         "Could not start new instance"
-                    );
+                    ),
                 }
             }
             Err(error) => {
@@ -896,11 +910,7 @@ impl Yuva {
 
         match command.spawn() {
             // It usually quits at once; wait for it so nothing is left behind.
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
+            Ok(child) => reap(child),
             Err(error) => tracing::error!(error = %error, "Could not start Yuva for music"),
         }
     }

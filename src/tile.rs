@@ -301,6 +301,7 @@ pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
 pub fn kwin_arrange(_app_id: &str, _mirror: bool, _tile: bool, _center_share: Option<(f32, f32)>) {}
 
 /// Run inside KWin (KWin 6 scripting API).

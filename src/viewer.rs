@@ -463,7 +463,7 @@ impl Yuva {
                     .get(self.current_file)
                     .filter(|path| media_kind != MediaKind::Video && wallpaper::is_picture(path));
 
-                if cfg!(windows) && picture.is_some() {
+                if wallpaper::available() && picture.is_some() {
                     ui.menu_button("Set as wallpaper…", |ui| {
                         let info = wallpaper::cached_info();
 
@@ -486,14 +486,14 @@ impl Yuva {
                         });
 
                         ui.menu_button("Fit…", |ui| {
-                            for fit in wallpaper::Fit::ALL {
+                            for fit in wallpaper::Fit::offered() {
                                 if ui.radio(info.fit == Some(fit), fit.label()).clicked() {
                                     action = Some(MenuAction::WallpaperFit(fit));
                                     ui.close();
                                 }
                             }
 
-                            ui.small("Windows uses one fit for every monitor.");
+                            ui.small(if cfg!(windows) { "Windows uses one fit for every monitor." } else { "For every monitor at once." });
                         });
                     });
                 }

@@ -143,7 +143,13 @@ pub fn clipboard_hooks() -> egui_winit::ClipboardHooks {
 
 /// Starts dragging `paths` out of the window. Must be called while the mouse
 /// button that started the drag is still held. The receiver gets the outcome.
-pub fn start_drag(paths: &[PathBuf], icon: Option<&Icon>) -> Result<mpsc::Receiver<DragEnd>, String> {
+///
+/// `copy_only`: only copying is offered, so whatever the target would do on its
+/// own, it copies. That's how a right-click made *before* the drag left the
+/// window goes along with it. Once it has left, no compositor tells the app
+/// about other buttons any more (and what's offered can't be changed): Ctrl
+/// and Shift, which the compositor handles itself, are what's left there.
+pub fn start_drag(paths: &[PathBuf], icon: Option<&Icon>, copy_only: bool) -> Result<mpsc::Receiver<DragEnd>, String> {
     let c = CTX.get().ok_or("Drag-and-drop isn't available (not running on Wayland?)")?;
     if paths.is_empty() {
         return Err("Nothing to drag".into());
@@ -153,7 +159,7 @@ pub fn start_drag(paths: &[PathBuf], icon: Option<&Icon>) -> Result<mpsc::Receiv
         if s.out.is_some() {
             return Err("A drag is already running".into());
         }
-        s.press_serial.ok_or("The mouse button is no longer held")?
+        s.left_serial.ok_or("The mouse button is no longer held")?
     };
     let data = Arc::new(Payload::files(paths, false));
     let source = c.ddm.create_data_source(&c.qh, SourceKind::Drag(data));
@@ -161,7 +167,7 @@ pub fn start_drag(paths: &[PathBuf], icon: Option<&Icon>) -> Result<mpsc::Receiv
         source.offer(mime.into());
     }
     if source.version() >= 3 {
-        source.set_actions(DndAction::Copy | DndAction::Move);
+        source.set_actions(if copy_only { DndAction::Copy } else { DndAction::Copy | DndAction::Move });
     }
     let icon_size = icon.map(|i| (i.width as i32 / i.scale.max(1), i.height as i32 / i.scale.max(1))).unwrap_or((0, 0));
     let icon = icon.and_then(|i| c.make_icon(i));
@@ -272,7 +278,8 @@ impl egui::DroppedFile for DroppedPath {
     }
 }
 
-/// The clipboard's text (another app's, or ours).
+/// The clipboard's text (another app's, or ours). Files without any text (what Dolphin puts there) count as their
+/// paths: egui only passes Ctrl+V on when there's text to paste, so without this it did nothing at all with them.
 pub fn clipboard_text() -> Option<String> {
     let c = CTX.get()?;
     let offer = {
@@ -283,7 +290,10 @@ pub fn clipboard_text() -> Option<String> {
         s.selection.clone()?
     };
     let mimes = offer_mimes(&offer);
-    let mime = TEXT_MIMES.iter().find(|m| mimes.iter().any(|x| x == *m))?;
+    let Some(mime) = TEXT_MIMES.iter().find(|m| mimes.iter().any(|x| x == *m)) else {
+        let (files, _) = clipboard_files()?;
+        return Some(files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+    };
     let bytes = c.read_offer(&offer, mime)?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -412,8 +422,9 @@ fn percent_decode(s: &str) -> Vec<u8> {
 }
 
 /// A drag picture for when there's no thumbnail: a file card, with a badge
-/// in `accent` saying how many items there are when it's more than one.
-pub fn file_card_icon(count: usize, accent: [u8; 3]) -> Icon {
+/// in `accent` saying how many items there are when it's more than one, and
+/// a plus sign at the top when it can only be a copy.
+pub fn file_card_icon(count: usize, accent: [u8; 3], copy_only: bool) -> Icon {
     const S: usize = 72;
     let mut px = vec![[0f32; 4]; S * S];
     // Signed distance to a rounded rectangle (negative inside).
@@ -448,6 +459,15 @@ pub fn file_card_icon(count: usize, accent: [u8; 3]) -> Icon {
                     if (fy - line_y).abs() < 1.5 && fx < 14.0 + len {
                         blend(p, if i == 0 { accent_f } else { [0.72, 0.74, 0.78] }, 1.0);
                     }
+                }
+            }
+            if copy_only {
+                let (dx, dy) = ((fx - 50.0).abs(), (fy - 12.0).abs());
+                let d = dx.hypot(dy) - 10.0;
+                blend(p, [1.0; 3], 0.5 - (d - 2.0));
+                blend(p, [0.18, 0.62, 0.32], 0.5 - d);
+                if (dx < 1.5 && dy < 5.5) || (dy < 1.5 && dx < 5.5) {
+                    blend(p, [1.0; 3], 1.0);
                 }
             }
             if badge {
@@ -518,7 +538,9 @@ struct Shared {
     // The pointer over our window.
     on_window: bool,
     buttons: u32,
-    press_serial: Option<u32>,
+    /// The press of the left button, while it's held: what a drag out starts from. (Only the left one: a right-click
+    /// in the middle of a drag used to take its place, and the drag then never left the window.)
+    left_serial: Option<u32>,
     pointer_pos: (f64, f64),
     release_pending: bool,
     /// Latest input serial (key or button), for setting the clipboard.
@@ -942,7 +964,7 @@ impl Dispatch<WlPointer, ()> for State {
                 if s.on_window {
                     s.pointer_pos = (surface_x, surface_y);
                     s.buttons = 0;
-                    s.press_serial = None;
+                    s.left_serial = None;
                 }
             }
             wl_pointer::Event::Leave { surface, .. } => {
@@ -958,7 +980,7 @@ impl Dispatch<WlPointer, ()> for State {
                     }
                     s.on_window = false;
                     s.buttons = 0;
-                    s.press_serial = None;
+                    s.left_serial = None;
                 }
             }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
@@ -966,20 +988,14 @@ impl Dispatch<WlPointer, ()> for State {
                     s.pointer_pos = (surface_x, surface_y);
                 }
             }
-            wl_pointer::Event::Button { serial, state, .. } => {
+            wl_pointer::Event::Button { serial, state, button, .. } => {
+                const BTN_LEFT: u32 = 0x110;
                 s.last_serial = serial;
                 if s.on_window {
-                    match state {
-                        WEnum::Value(wl_pointer::ButtonState::Pressed) => {
-                            s.buttons += 1;
-                            s.press_serial = Some(serial);
-                        }
-                        _ => {
-                            s.buttons = s.buttons.saturating_sub(1);
-                            if s.buttons == 0 {
-                                s.press_serial = None;
-                            }
-                        }
+                    let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                    s.buttons = if pressed { s.buttons + 1 } else { s.buttons.saturating_sub(1) };
+                    if button == BTN_LEFT {
+                        s.left_serial = pressed.then_some(serial);
                     }
                 }
             }

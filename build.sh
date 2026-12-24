@@ -65,4 +65,4 @@ echo
 echo "BUILD SUCCESSFUL"
 echo "Output: $PWD/target/release/yuva"
 echo "libmpv is linked dynamically; there is nothing to copy next to it."
-echo "Install it with: release/install.sh"
+echo "Install it with: bash release/install.sh"

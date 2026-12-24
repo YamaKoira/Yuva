@@ -471,8 +471,16 @@ pub(crate) const FOLLOW_TIP: &str = "Show whatever you select in Yile, in this w
 /// The folder view's toolbar has room for "Follow Yile" from this width on (it's in the right-click menu too).
 const FOLLOW_BUTTON_FROM: f32 = 640.0;
 
-/// Select the file in Yile when it is installed (it highlights the file), otherwise in Explorer (Windows), or open
-/// its folder (elsewhere).
+/// Yile where its install.sh puts it, or anywhere else on PATH.
+#[cfg(not(windows))]
+fn find_yile() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin"));
+    home.into_iter().chain(std::env::split_paths(&path)).map(|dir| dir.join("yile")).find(|exe| exe.is_file())
+}
+
+/// Select the file in Yile when it is installed (it highlights the file), otherwise in Explorer (Windows), or the
+/// desktop's own file manager (Linux; if that can't be asked, its folder is opened).
 fn reveal_in_file_manager(path: &Path) {
     #[cfg(windows)]
     {
@@ -497,13 +505,27 @@ fn reveal_in_file_manager(path: &Path) {
 
     #[cfg(not(windows))]
     {
-        let target = if path.is_dir() {
-            path
-        } else {
-            path.parent().unwrap_or(path)
-        };
-
-        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            use std::process::{Command, Stdio};
+            let run = |command: &mut Command| {
+                command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+            };
+            if find_yile().is_some_and(|yile| run(Command::new(yile).arg("--tab").arg(&path))) {
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            if run(Command::new("dbus-send")
+                .args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1"])
+                .arg("org.freedesktop.FileManager1.ShowItems")
+                .arg(format!("array:string:{}", crate::wl_dnd::path_to_uri(&path)))
+                .arg("string:"))
+            {
+                return;
+            }
+            let folder = if path.is_dir() { path.as_path() } else { path.parent().unwrap_or(&path) };
+            run(Command::new("xdg-open").arg(folder));
+        });
     }
 }
 
@@ -1270,8 +1292,10 @@ impl Yuva {
                     return;
                 }
 
-                let path = PathBuf::from(&cleaned);
-
+                let path = match cleaned.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\'])) {
+                    Some(rest) => home_folder().unwrap_or_default().join(rest.trim_start_matches(['/', '\\'])),
+                    None => PathBuf::from(&cleaned),
+                };
                 if path.is_dir() {
                     let path = fs::canonicalize(&path).map(normalize_path).unwrap_or(path);
                     self.gallery_enter_dir(ctx, &path);

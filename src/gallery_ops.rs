@@ -120,6 +120,19 @@ fn transfer_one(source: &Path, dest: &Path, moving: bool) -> Result<Option<PathB
     Ok(Some(target))
 }
 
+/// A move to another drive, all or nothing: copied completely before the original goes.
+pub(crate) fn move_across(from: &Path, to: &Path) -> io::Result<()> {
+    let mut copy = TreeCopy { moving: true, ..TreeCopy::default() };
+    copy.item(from, to);
+
+    if let Some(error) = copy.first_error {
+        let _ = if to.is_dir() { fs::remove_dir_all(to) } else { fs::remove_file(to) };
+        return Err(io::Error::other(error));
+    }
+
+    copy.remove_originals()
+}
+
 /// Copies a file or a whole folder, remembering what arrived.
 #[derive(Default)]
 struct TreeCopy {
@@ -153,6 +166,9 @@ impl TreeCopy {
             }
 
             self.done.push((from.to_path_buf(), true));
+        } else if !kind.is_file() {
+            // Linux: a pipe, socket or device holds no data, and just opening a pipe waits forever.
+            return Err(io::Error::other("it isn't a normal file"));
         } else {
             copy_file(from, to, self.moving)?;
             self.done.push((from.to_path_buf(), false));
@@ -490,12 +506,20 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    //! Elsewhere Yuva keeps its own clipboard (files copied in Yuva paste in Yuva).
+    //! Linux on Wayland: the system's clipboard (wl_dnd.rs), shared with Dolphin and the rest. Without Wayland Yuva
+    //! keeps its own (files copied in Yuva paste in Yuva).
+    #[cfg(target_os = "linux")]
+    use crate::wl_dnd;
     use std::{path::PathBuf, sync::Mutex};
 
     static CLIP: Mutex<Option<(Vec<PathBuf>, bool)>> = Mutex::new(None);
 
     pub(super) fn set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if wl_dnd::active() {
+            wl_dnd::set_clipboard_files(paths, cut);
+            return Ok(());
+        }
         if let Ok(mut clip) = CLIP.lock() {
             *clip = Some((paths.to_vec(), cut));
         }
@@ -503,14 +527,26 @@ mod imp {
     }
 
     pub(super) fn get() -> Option<(Vec<PathBuf>, bool)> {
+        #[cfg(target_os = "linux")]
+        if wl_dnd::active() {
+            return wl_dnd::clipboard_files();
+        }
         CLIP.lock().ok().and_then(|clip| clip.clone())
     }
 
     pub(super) fn has_files() -> bool {
+        #[cfg(target_os = "linux")]
+        if wl_dnd::active() {
+            return wl_dnd::clipboard_has_files();
+        }
         CLIP.lock().is_ok_and(|clip| clip.is_some())
     }
 
     pub(super) fn clear_cut() {
+        #[cfg(target_os = "linux")]
+        if wl_dnd::active() {
+            return wl_dnd::clear_clipboard();
+        }
         if let Ok(mut clip) = CLIP.lock() {
             *clip = None;
         }

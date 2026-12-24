@@ -5,6 +5,8 @@
 //! display configuration. Pictures Windows can't use as they are (GIF, WebP, ...) are first saved as a still JPG in
 //! %LOCALAPPDATA%\Yama\wallpaper.
 //!
+//! Linux: KDE Plasma does the same through its desktop scripting (over D-Bus). Other desktops don't get the menu.
+//!
 //! Plain Win32/COM declarations, no `windows` crate API, so the file works with whichever version an app uses.
 
 use std::path::{Path, PathBuf};
@@ -22,6 +24,11 @@ pub enum Fit {
 
 impl Fit {
     pub const ALL: [Fit; 6] = [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center, Fit::Tile, Fit::Span];
+
+    /// The ones that can be chosen here (Plasma has no "across monitors").
+    pub fn offered() -> impl Iterator<Item = Fit> {
+        Fit::ALL.into_iter().filter(|f| cfg!(windows) || *f != Fit::Span)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -70,6 +77,11 @@ pub struct Info {
     pub fit: Option<Fit>,
 }
 
+/// Whether the wallpaper can be set on this system at all.
+pub fn available() -> bool {
+    cfg!(windows) || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_uppercase().contains("KDE"))
+}
+
 pub fn info() -> Info {
     imp::info().unwrap_or_default()
 }
@@ -113,7 +125,9 @@ pub fn needs_conversion(picture: &Path) -> bool {
 }
 
 fn conversion_folder() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    // (Not the temporary folder on Linux: it's emptied at every start, and Plasma reads the picture again then.)
+    let linux = || std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(linux).unwrap_or_else(std::env::temp_dir);
     base.join("Yama").join("wallpaper")
 }
 
@@ -132,7 +146,15 @@ fn usable_copy(picture: &Path) -> Result<PathBuf, String> {
     let folder = conversion_folder();
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let stem = picture.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "wallpaper".into());
-    let out = folder.join(format!("{stem}.jpg"));
+    // Plasma only notices a new picture by its name: two called the same from different folders get different ones.
+    let out = if cfg!(windows) {
+        folder.join(format!("{stem}.jpg"))
+    } else {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (picture, std::fs::metadata(picture).and_then(|m| m.modified()).ok()).hash(&mut h);
+        folder.join(format!("{stem}-{:08x}.jpg", h.finish() as u32))
+    };
     let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 95);
     rgb.write_with_encoder(encoder).map_err(|e| e.to_string())?;
@@ -402,21 +424,94 @@ mod imp {
     }
 }
 
+/// KDE Plasma: small scripts run by the desktop itself (org.kde.PlasmaShell.evaluateScript).
 #[cfg(not(windows))]
 mod imp {
-    use super::{Fit, Info};
+    use super::{Fit, Info, Monitor};
     use std::path::Path;
 
+    /// Plasma's numbers for how a picture fills the screen (Qt's Image.fillMode).
+    fn fill_mode(fit: Fit) -> Option<i32> {
+        Some(match fit {
+            Fit::Stretch => 0,
+            Fit::Fit => 1,
+            Fit::Fill => 2,
+            Fit::Tile => 3,
+            Fit::Center => 6,
+            Fit::Span => return None,
+        })
+    }
+
+    /// Runs `script` in Plasma and gives back what it printed.
+    fn run(script: &str) -> Result<String, String> {
+        if !super::available() {
+            return Err("Setting the wallpaper only works on KDE Plasma (and Windows).".into());
+        }
+        let out = std::process::Command::new("dbus-send")
+            .args(["--session", "--print-reply=literal", "--reply-timeout=5000", "--dest=org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript"])
+            .arg(format!("string:{script}"))
+            .output()
+            .map_err(|e| format!("Couldn't run dbus-send: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        } else {
+            Err(format!("Plasma didn't take the wallpaper: {}", String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    }
+
+    /// Goes through the desktops on screen, with their wallpaper settings opened.
+    fn each(what: &str) -> String {
+        format!(
+            "for (const d of desktops()) {{ if (d.screen < 0) continue; d.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General']; {what} }}"
+        )
+    }
+
+    /// "0|1920|1080|2" per desktop: screen, width, height, fill mode.
+    pub(super) fn parse(text: &str) -> Info {
+        let mut monitors: Vec<(i32, Monitor)> = Vec::new();
+        let mut fit = None;
+        for part in text.split_whitespace() {
+            let v: Vec<i32> = part.split('|').filter_map(|n| n.parse().ok()).collect();
+            let [screen, w, h, mode] = v[..] else { continue };
+            fit = fit.or_else(|| Fit::ALL.into_iter().find(|f| fill_mode(*f) == Some(mode)));
+            if monitors.iter().all(|(s, _)| *s != screen) {
+                monitors.push((screen, Monitor { id: screen.to_string(), label: format!("{}: {w}×{h}", screen + 1) }));
+            }
+        }
+        monitors.sort_by_key(|(s, _)| *s);
+        Info { monitors: monitors.into_iter().map(|(_, m)| m).collect(), fit }
+    }
+
     pub fn info() -> Result<Info, String> {
-        Err("Setting the wallpaper is only available on Windows.".into())
+        run(&each("const g = screenGeometry(d.screen); print([d.screen, g.width, g.height, d.readConfig('FillMode', 2)].join('|') + ' ');")).map(|t| parse(&t))
     }
 
-    pub fn set(_picture: &Path, _monitor: Option<&str>) -> Result<(), String> {
-        Err("Setting the wallpaper is only available on Windows.".into())
+    pub(super) fn uri(path: &Path) -> String {
+        use std::os::unix::ffi::OsStrExt;
+        // Percent-encoded, so nothing in a name can end the text in the script it goes into.
+        path.as_os_str().as_bytes().iter().fold(String::from("file://"), |mut s, &b| {
+            if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+                s.push(b as char);
+            } else {
+                s.push_str(&format!("%{b:02X}"));
+            }
+            s
+        })
     }
 
-    pub fn set_fit(_fit: Fit) -> Result<(), String> {
-        Err("Setting the wallpaper is only available on Windows.".into())
+    pub fn set(picture: &Path, monitor: Option<&str>) -> Result<(), String> {
+        let picture = std::path::absolute(picture).map_err(|e| e.to_string())?;
+        let only = match monitor.map(str::parse::<i32>) {
+            Some(Ok(n)) => format!("if (d.screen !== {n}) continue; "),
+            Some(Err(_)) => return Err("That monitor isn't there any more.".into()),
+            None => String::new(),
+        };
+        run(&each(&format!("{only}d.wallpaperPlugin = 'org.kde.image'; d.writeConfig('Image', '{}');", uri(&picture)))).map(|_| ())
+    }
+
+    pub fn set_fit(fit: Fit) -> Result<(), String> {
+        let mode = fill_mode(fit).ok_or("Plasma can't stretch one picture across monitors.")?;
+        run(&each(&format!("d.writeConfig('FillMode', {mode});"))).map(|_| ())
     }
 }
 
@@ -437,5 +532,14 @@ mod tests {
         for f in Fit::ALL {
             assert_eq!(Fit::from_code(f.code()), Some(f));
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn plasma_answers_and_names() {
+        let i = imp::parse("1|1920|1080|2 0|2560|1440|2 ");
+        assert_eq!(i.monitors.iter().map(|m| (m.id.as_str(), m.label.as_str())).collect::<Vec<_>>(), [("0", "1: 2560×1440"), ("1", "2: 1920×1080")]);
+        assert_eq!(i.fit, Some(Fit::Fill));
+        assert_eq!(imp::uri(Path::new("/a/it's \"ä\".png")), "file:///a/it%27s%20%22%C3%A4%22.png");
     }
 }

@@ -154,6 +154,8 @@ enum JobEvent {
     Line(String),
     /// An ffmpeg progress line, with the time it has reached in seconds.
     Stats { text: String, seconds: Option<f64> },
+    /// The original has to stay: why.
+    KeepOriginal(String),
     /// The finished file, or what went wrong.
     Finished(Result<PathBuf, String>),
 }
@@ -163,6 +165,8 @@ struct EditorJob {
     cancel: yut::Cancel,
     source: PathBuf,
     remove: EditRemove,
+    /// The original was to go, but the result isn't complete.
+    kept: bool,
     copy: bool,
     open: bool,
     /// Length of the clip being cut, in seconds.
@@ -514,8 +518,17 @@ fn locate_ffmpeg_now(configured: &str) -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Runs the job on its own thread (Yut is built in), passing what it reports
-/// on to the window.
-fn run_job(job: yut::Job, tools: yut::Tools, cancel: yut::Cancel, tx: Sender<JobEvent>, ctx: egui::Context) {
+/// on to the window. `check`: the original is to go afterwards, so look whether the
+/// result has everything it should (a damaged video can end ffmpeg's work early
+/// without that counting as an error).
+fn run_job(
+    job: yut::Job,
+    tools: yut::Tools,
+    cancel: yut::Cancel,
+    check: bool,
+    tx: Sender<JobEvent>,
+    ctx: egui::Context,
+) {
     let mut report = |event: yut::Event| {
         let event = match event {
             yut::Event::Info(text) | yut::Event::Ffmpeg(text) => JobEvent::Line(text),
@@ -530,7 +543,11 @@ fn run_job(job: yut::Job, tools: yut::Tools, cancel: yut::Cancel, tx: Sender<Job
 
     let result = yut::run(&job, &mut yut::Env::new(&tools, &mut report).with_cancel(&cancel))
         .map_err(|error| error.to_string());
-
+    if let (true, Ok(finished)) = (check, &result) {
+        if let Err(why) = yut::is_complete(&job, &tools, finished) {
+            let _ = tx.send(JobEvent::KeepOriginal(why));
+        }
+    }
     let _ = tx.send(JobEvent::Finished(result));
     ctx.request_repaint();
 }
@@ -627,6 +644,12 @@ fn copy_file_to_clipboard(path: &Path) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // The window
 // ---------------------------------------------------------------------------
+
+/// "Start" and "End": what they set is what they say.
+fn clip_button(ui: &mut egui::Ui, text: &str, hint: &str) -> egui::Response {
+    ui.add(egui::Button::new(text).min_size(Vec2::new(46.0, 0.0)))
+        .on_hover_text(format!("{hint}. Or drag the handles on the seek bar."))
+}
 
 /// One start / end field. Returns the parsed time when you leave the field.
 fn time_field(
@@ -742,7 +765,14 @@ impl Yuva {
         let name = file_name(&path);
         let (tx, rx) = mpsc::channel();
         let thread_ctx = ctx.clone();
-
+        // On Wayland Yuva holds the clipboard itself, no other program needed.
+        #[cfg(target_os = "linux")]
+        if crate::wl_dnd::active() {
+            let _ = tx.send(crate::gallery_ops::clipboard_set(&[path], false));
+            self.editor.copy_task = Some((name, rx));
+            ctx.request_repaint();
+            return;
+        }
         std::thread::spawn(move || {
             let _ = tx.send(copy_file_to_clipboard(&path));
             thread_ctx.request_repaint();
@@ -877,7 +907,8 @@ impl Yuva {
         let cancel = yut::Cancel::new();
         let (thread_cancel, thread_ctx) = (cancel.clone(), ctx.clone());
 
-        std::thread::spawn(move || run_job(job, tools, thread_cancel, tx, thread_ctx));
+        let check = self.editor.remove != EditRemove::Keep;
+        std::thread::spawn(move || run_job(job, tools, thread_cancel, check, tx, thread_ctx));
 
         self.editor.time_error = None;
         self.editor.job = Some(EditorJob {
@@ -885,6 +916,7 @@ impl Yuva {
             cancel,
             source,
             remove: self.editor.remove,
+            kept: false,
             copy: self.editor.copy_result,
             open: self.editor.open_when_done,
             length: (end - start).max(MIN_CLIP),
@@ -961,6 +993,12 @@ impl Yuva {
                             job.progress = seconds.max(0.0);
                         }
                     }
+                    Ok(JobEvent::KeepOriginal(why)) => {
+                        tracing::warn!(reason = %why, "Keeping the original");
+                        job.push_log(format!("Kept the original: {why}"));
+                        job.remove = EditRemove::Keep;
+                        job.kept = true;
+                    }
                     Ok(JobEvent::Finished(result)) => {
                         outcome = Some(result);
                         break;
@@ -995,7 +1033,7 @@ impl Yuva {
 
             (
                 job.source.clone(),
-                job.remove,
+                (job.remove, job.kept),
                 job.copy,
                 job.open,
                 job.created.clone(),
@@ -1003,7 +1041,7 @@ impl Yuva {
             )
         };
 
-        let (source, remove, copy, open, created, result) = outcome;
+        let (source, (remove, kept), copy, open, created, result) = outcome;
 
         match result {
             Ok(()) => {
@@ -1029,7 +1067,11 @@ impl Yuva {
                 }
 
                 self.refresh_files(ctx, false);
-                self.set_notice(format!("Cut: {name}"), NOTICE_SHORT);
+                if kept {
+                    self.set_notice(format!("Cut: {name}, but it's shorter than it should be: kept the original"), NOTICE_ERROR);
+                } else {
+                    self.set_notice(format!("Cut: {name}"), NOTICE_SHORT);
+                }
 
                 // The finished file: the cut, or with dc the Discord-sized copy.
                 if let Some(path) = created.filter(|path| path.is_file()) {
@@ -1127,12 +1169,13 @@ impl Yuva {
         };
 
         close |= crate::edit_panel::close_button(ui);
-        let handles_hint = "Or drag the handles on the seek bar / press [ and ] at the playhead";
 
         // Row 1: the clip.
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(ui.available_width() - crate::edit_panel::CLOSE_ROOM);
-            ui.label("Start").on_hover_text(handles_hint);
+            if clip_button(ui, "Start", "The clip starts here, at the playhead ([)").clicked() {
+                mark = Some(true);
+            }
 
             if let Some(result) = time_field(ui, &mut editor.start_text, editor.start) {
                 match result {
@@ -1141,12 +1184,11 @@ impl Yuva {
                 }
             }
 
-            if ui.small_button("Now").on_hover_text("[").clicked() {
-                mark = Some(true);
-            }
 
             ui.add_space(8.0);
-            ui.label("End").on_hover_text(handles_hint);
+            if clip_button(ui, "End", "The clip ends here, at the playhead (])").clicked() {
+                mark = Some(false);
+            }
 
             if let Some(result) = time_field(ui, &mut editor.end_text, editor.end) {
                 match result {
@@ -1155,9 +1197,6 @@ impl Yuva {
                 }
             }
 
-            if ui.small_button("Now").on_hover_text("]").clicked() {
-                mark = Some(false);
-            }
 
             if let (Some(start), Some(end)) = (editor.start, editor.end) {
                 ui.add_space(8.0);

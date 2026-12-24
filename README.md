@@ -66,20 +66,24 @@ Yuva also reads EXIF orientation so supported photos display in the expected ori
 
 ### Linux build
 
+> **Largely untested for now.** Yuva is made and used on Windows. The Linux side builds, passes its tests and has been tried in a virtual Plasma session, but nobody uses it every day yet. Expect rough edges.
+
 Tested target is Arch Linux; other distributions should work too. You need Rust (`sudo pacman -S rust`, or [rustup](https://rustup.rs/)) and a C linker (`sudo pacman -S base-devel`). Then:
 
 ```sh
-./build.sh        # full release build (fat LTO: slow to build)
-./build-fast.sh   # nearly as quick to run, much quicker to build (target/fast/yuva)
+bash build.sh        # full release build (fat LTO: slow to build)
+bash build-fast.sh   # nearly as quick to run, much quicker to build (target/fast/yuva)
 ```
 
 You also need libmpv for video playback (on Arch it comes with `sudo pacman -S mpv`; `libmpv/README.txt` lists other distributions). The executable is created at `target/release/yuva` (or `target/fast/yuva`). libmpv is linked dynamically, so there is nothing to copy next to it.
 
-To install for your user (menu entry, icon, `~/.local/bin/yuva`), run `release/install.sh`: it installs the newest of the two builds and asks whether Yuva should be the default app for pictures, videos and music (`--set-default` / `--no-default` skip the questions). The defaults are written to `~/.config/mimeapps.list` directly. `release/uninstall.sh` removes it again.
+To install for your user (menu entry, icon, `~/.local/bin/yuva`), run `bash release/install.sh`: it installs the newest of the two builds and asks whether Yuva should be the default app for pictures, videos and music (`--set-default` / `--no-default` skip the questions). The defaults are written to `~/.config/mimeapps.list` directly. `bash release/uninstall.sh` removes it again.
 
 Notes for Linux:
 
 - Drag and drop works on Wayland (Plasma is what it's made for): files drag out of Yuva into Dolphin, browsers and chat apps, and drop into it from anywhere. Yuva does this on winit's own Wayland connection (`src/wl_dnd.rs`), and the clipboard with it; `vendor/egui-winit` is eframe's window layer with one small change that makes that possible.
+- While dragging a file out, Ctrl copies and Shift moves. The right-click toggle is for Windows only: Wayland doesn't tell a program about other buttons during a drag.
+- "Set as wallpaper" works on Plasma, through its own scripting.
 - Plasma: "Start centered" and tiling new windows over a snapped one work through a short KWin script (Wayland apps can't place their own windows).
 - The small dialogs (Rename, delete) open inside Yuva's window: Wayland can't keep a separate dialog above Yuva, so it could get lost behind it.
 - File dialogs (Browse...) go through `xdg-desktop-portal`, so you need a portal backend for your desktop (KDE, GNOME and most others ship one).
@@ -155,7 +159,7 @@ Start Yuva with one or more sound files (MP3, FLAC, WAV, OGG, Opus, M4A, AAC, WM
 - Songs that are played go to the top of the queue; the ones that were there stay below and follow. Several opened at once play in name order. Without repeat, playback stops after the last song.
 - The queue (on the right, or behind the queue button in a narrow window) is temporary: click a song to play it, drag it to move it, X to remove it. Dropping sound files on the window adds them to the queue.
 - Music plays on its own thread, so it carries on to the next song while the window is minimised.
-- The keyboard's media keys (play / pause, next, previous, stop) work while the music player runs, whatever window has the focus (Windows).
+- The keyboard's media keys (play / pause, next, previous, stop) work while the music player runs, whatever window has the focus. On Linux that goes through the desktop (MPRIS), which also shows the song in its own media controls.
 - Keys: Space play / pause, Left / Right previous / next song, Shift+Left / Right seek five seconds, Up / Down volume, M mute, Q queue (narrow window), S settings.
 
 Sound files clicked in Yuva's own folder view are a different thing: with **Settings > Video > Include audio files** on, they are listed there (cover art as their thumbnail) and simply play like videos.
@@ -165,7 +169,7 @@ Sound files clicked in Yuva's own folder view are a different thing: with **Sett
 [Yut](https://github.com/YamaKoira/Yut) cuts video clips (and can make a Discord-sized copy). It is compiled into Yuva as a library, so there is no separate program to install; it only needs ffmpeg (and ffprobe, which comes with it).
 
 1. Make sure ffmpeg is on your `PATH`, next to `yuva.exe`, or set in Settings.
-2. Open a video and click **Editor** (or press **E**). Drag the two handles on the seek bar to choose the start and end, or press **[** and **]** at the playhead. A see-through panel slides up from the bottom with start/end fields, a format choice, H.265, the Discord-sized copy, a `cut` folder, opening the result, copying the result to the clipboard, what to do with the original, a progress bar and Yut's output.
+2. Open a video and click **Editor** (or press **E**). Drag the two handles on the seek bar to choose the start and end, or press **[** and **]** (or the panel's **Start** and **End** buttons) at the playhead. A see-through panel slides up from the bottom with start/end fields, a format choice, H.265, the Discord-sized copy, a `cut` folder, opening the result, copying the result to the clipboard, what to do with the original, a progress bar and Yut's output.
 3. To crop the video, tick **Crop the video** in the Editor (or press **C**) and draw the box on the video. Sizes snap to even numbers. **Copy the audio as it is** is on by default.
 
 With the selection covering the whole video (the default, or **Whole video**), nothing is cut: the Discord-sized copy, a format change, H.265, a crop or muting is made straight from the original.
@@ -204,7 +208,7 @@ The Editor remembers its options between runs (permanent delete is never remembe
 | Folder view path bar | Click a folder name to jump back to it; click empty space in the bar to type or paste another folder (Enter goes there, Esc cancels) |
 | **Up** button / **Backspace** | In the folder view: up one folder |
 | Folder view: selecting | **Click** selects, **Ctrl+click** adds or removes, **Shift+click** selects a range, **Ctrl+A** selects all; **double-click** or **Enter** opens |
-| Folder view keys | **Up / Down / PageUp / PageDown / Home / End** move (with **Shift**: extend the selection), **F2** rename (files and folders), **Delete** move to trash, **Shift+Delete** delete, **Ctrl+C / Ctrl+X / Ctrl+V** copy, cut and paste files (the Windows clipboard, so they go to and from Explorer and Yile), **Ctrl+Shift+N** new folder, **Insert** copy to favorites, **Alt+Enter** properties, **F5** refresh |
+| Folder view keys | **Up / Down / PageUp / PageDown / Home / End** move (with **Shift**: extend the selection), **F2** rename (files and folders), **Delete** move to trash, **Shift+Delete** delete, **Ctrl+C / Ctrl+X / Ctrl+V** copy, cut and paste files (the system's clipboard, so they go to and from Explorer, Dolphin and Yile), **Ctrl+Shift+N** new folder, **Insert** copy to favorites, **Alt+Enter** properties, **F5** refresh |
 | Folder view: right-click | Menu for the selection (files and folders): open, open in new instance, copy to favorites, cut / copy / paste, rotate, open in editor, rename, duplicate, copy or move to a folder, delete / trash, new folder, copy path, show in file manager (Yile when it's installed), properties. On empty space: paste, new folder, refresh |
 | Folder changes | The folder on screen is watched: files added, removed or renamed by other programs show up by themselves |
 | Folder view: drag | Drag the selected files out of the window (Windows). Hold **Ctrl** to copy instead of move |

@@ -184,8 +184,9 @@ pub(crate) fn rotate_png(path: &Path, temp: &Path, clockwise: bool) -> Result<()
     }
     rotated.write_with_encoder(encoder)?;
 
+    // (Drives without Linux permissions refuse this, and there's nothing to keep there.)
     #[cfg(unix)]
-    fs::set_permissions(temp, fs::metadata(path)?.permissions())?;
+    let _ = fs::metadata(path).and_then(|meta| fs::set_permissions(temp, meta.permissions()));
 
     Ok(())
 }

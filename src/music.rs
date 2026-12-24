@@ -395,7 +395,7 @@ enum Command {
     Mute(bool),
     Stop,
     /// The Stop media key: pause (the queue and the place in the song stay).
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     Pause,
 }
 
@@ -522,8 +522,11 @@ impl MusicMode {
             });
         }
 
-        // Play / pause, next and previous keys on the keyboard (Windows).
+        // Play / pause, next and previous keys on the keyboard.
         if let Some(commands) = &commands {
+            #[cfg(target_os = "linux")]
+            media_keys::spawn(commands.clone(), Arc::clone(&shared));
+            #[cfg(not(target_os = "linux"))]
             media_keys::spawn(commands.clone());
         }
 
@@ -758,12 +761,15 @@ mod media_keys {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "mpris.rs"]
+mod media_keys;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod media_keys {
     use super::Command;
     use std::sync::mpsc::Sender;
 
-    /// Not on Linux yet (that would be MPRIS).
     pub(super) fn spawn(_commands: Sender<Command>) {}
 }
 

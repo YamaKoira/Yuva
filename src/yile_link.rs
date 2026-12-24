@@ -164,6 +164,15 @@ pub(crate) fn trash_files(paths: &[PathBuf]) -> Vec<Result<(), String>> {
     results
 }
 
+/// A rename. Linux: a place without a trash of its own (/tmp, a drive only root may write to the top of) uses the one
+/// in your home folder, which can be on another drive: copied over then, and the original goes once all of it is there.
+fn into_trash(from: &Path, to: &Path) -> std::io::Result<()> {
+    match fs::rename(from, to) {
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => crate::gallery_ops::move_across(from, to),
+        result => result,
+    }
+}
+
 /// Err: nothing was moved into this trash folder.
 fn trash_into(trash: &Path, paths: &[PathBuf], list: &[usize], results: &mut [Result<(), String>]) -> Result<(), String> {
     let fresh = !trash.exists();
@@ -231,9 +240,12 @@ fn trash_into(trash: &Path, paths: &[PathBuf], list: &[usize], results: &mut [Re
 
     let mut failed: Vec<String> = Vec::new();
     for (index, stored) in plan {
-        if let Err(error) = fs::rename(&paths[index], trash.join(&stored)) {
+        if let Err(error) = into_trash(&paths[index], &trash.join(&stored)) {
             results[index] = Err(error.to_string());
-            failed.push(stored);
+            // (A folder that could only be removed in part keeps its complete copy, and its place in the list.)
+            if fs::symlink_metadata(trash.join(&stored)).is_err() {
+                failed.push(stored);
+            }
         }
     }
 

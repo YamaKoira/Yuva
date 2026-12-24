@@ -6311,7 +6311,7 @@ dependencies = [
 
 [[package]]
 name = "yuva"
-version = "0.7.40"
+version = "0.7.41"
 dependencies = [
  "chrono",
  "drag",
@@ -6338,6 +6338,7 @@ dependencies = [
  "ttf-parser",
  "wayland-client",
  "yut",
+ "zbus",
 ]
 
 [[package]]
