@@ -2233,7 +2233,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.58.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -6303,8 +6303,8 @@ dependencies = [
 
 [[package]]
 name = "yut"
-version = "0.5.4"
-source = "git+https://github.com/YamaKoira/Yut?branch=main#e5347e6da625572f61af3b2f0f69c7ef3782e0fe"
+version = "0.5.5"
+source = "git+https://github.com/YamaKoira/Yut?branch=main#1dfc73b34f0607ee84ce72c1b16bc8417e0aa72d"
 dependencies = [
  "trash",
 ]
