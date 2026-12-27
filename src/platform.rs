@@ -137,3 +137,99 @@ pub(crate) fn own_hwnd(frame: &eframe::Frame) -> isize {
 pub(crate) fn own_hwnd(_frame: &eframe::Frame) -> isize {
     0
 }
+
+// ---------------------------------------------------------------------------
+// What kind of drive a folder is on
+// ---------------------------------------------------------------------------
+
+/// The drive holding `dir` (some number for it) if that is a spinning disk. None: an SSD, or Windows won't say.
+/// Same question as Yile asks (is_ssd).
+#[cfg(windows)]
+pub(crate) fn spinning_disk(dir: &Path) -> Option<u64> {
+    use std::ffi::c_void;
+    use std::path::{Component, Prefix};
+
+    const FILE_SHARE_READ_WRITE: u32 = 0x3;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: i32 = 7;
+
+    /// STORAGE_PROPERTY_QUERY
+    #[repr(C)]
+    struct Query {
+        property: i32,
+        kind: i32,
+        extra: [u8; 1],
+    }
+
+    /// DEVICE_SEEK_PENALTY_DESCRIPTOR
+    #[repr(C)]
+    #[derive(Default)]
+    struct SeekPenalty {
+        version: u32,
+        size: u32,
+        incurs: u8,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(name: *const u16, access: u32, share: u32, security: *const c_void, disposition: u32, flags: u32, template: isize) -> isize;
+        fn DeviceIoControl(handle: isize, code: u32, input: *const c_void, input_size: u32, output: *mut c_void, output_size: u32, returned: *mut u32, overlapped: *mut c_void) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+
+    let Some(Component::Prefix(prefix)) = dir.components().next() else {
+        return None;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return None;
+    };
+    let letter = letter.to_ascii_uppercase();
+    let name: Vec<u16> = format!(r"\\.\{}:", letter as char).encode_utf16().chain([0]).collect();
+
+    let query = Query { property: STORAGE_DEVICE_SEEK_PENALTY_PROPERTY, kind: 0, extra: [0] };
+    let mut answer = SeekPenalty::default();
+    let mut got = 0u32;
+
+    // SAFETY: plain Win32 calls; the buffers outlive them and their sizes are given. No access rights are asked for
+    // (0), so this needs no admin.
+    let ok = unsafe {
+        let handle = CreateFileW(name.as_ptr(), 0, FILE_SHARE_READ_WRITE, std::ptr::null(), OPEN_EXISTING, 0, 0);
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let ok = DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(),
+            std::mem::size_of::<Query>() as u32,
+            (&raw mut answer).cast(),
+            std::mem::size_of::<SeekPenalty>() as u32,
+            &mut got,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(handle);
+        ok != 0
+    };
+
+    (ok && got as usize >= std::mem::size_of::<SeekPenalty>() && answer.incurs != 0).then_some(u64::from(letter))
+}
+
+/// Linux: the kernel's `rotational` flag of the disk behind it (/sys/dev/block/MAJOR:MINOR, or its parent disk for a
+/// partition). None when it can't tell (btrfs, LVM...).
+#[cfg(not(windows))]
+pub(crate) fn spinning_disk(dir: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    let dev = fs::metadata(dir).ok()?.dev();
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    let sys = fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+
+    let flag = [sys.as_path(), sys.parent()?]
+        .iter()
+        .find_map(|dir| fs::read_to_string(dir.join("queue/rotational")).ok())?;
+
+    (flag.trim() == "1").then_some(dev)
+}

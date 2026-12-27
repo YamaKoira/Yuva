@@ -23,10 +23,16 @@ pub(crate) const THUMB_PX: u32 = 256;
 /// The arrow on the ".." folder (lives in the project folder next to the navigation arrows).
 const UP_ARROW_PNG: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/up-arrow-white-192.png"));
 const MAX_THUMBS: usize = 600;
-const THUMB_WORKERS: usize = 2;
+/// At most this many thumbnails are made at once from one spinning disk (same as Yile).
+const HDD_AT_ONCE: usize = 2;
 /// A thumbnail that couldn't be made is tried again after this long (a freshly cut clip may still be being
 /// written, or Yile may have made one since).
 const THUMB_RETRY: Duration = Duration::from_secs(8);
+
+/// Thumbnail threads: one per core (at least 3, at most 8; same as Yile).
+fn thumb_workers() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(3, 8)
+}
 
 // ---- drawing ------------------------------------------------------------------------------------------------
 
@@ -398,8 +404,41 @@ struct ThumbQueue {
     /// Path -> (frame last asked for, stamp, is video).
     pending: HashMap<PathBuf, (u64, (u64, u64), bool)>,
     running: HashSet<PathBuf>,
+    /// Folder -> the spinning disk it is on (None: an SSD, or the system won't say).
+    disks: HashMap<PathBuf, Option<u64>>,
     /// Settings > ffmpeg (empty: next to yuva.exe or on PATH), for video thumbnails.
     ffmpeg_setting: String,
+}
+
+enum NextThumb {
+    Make(PathBuf, (u64, u64), bool),
+    /// First find out what kind of drive this folder is on.
+    AskDisk(PathBuf),
+    Wait,
+}
+
+impl ThumbQueue {
+    /// Most recently asked first (what is on screen now), leaving out files on a spinning disk that is busy enough:
+    /// more at once only makes its head jump between files.
+    fn next(&self) -> NextThumb {
+        let disk = |path: &Path| path.parent().and_then(|dir| self.disks.get(dir)).copied().flatten();
+        let mut busy: HashMap<u64, usize> = HashMap::new();
+        for d in self.running.iter().filter_map(|p| disk(p)) {
+            *busy.entry(d).or_default() += 1;
+        }
+        let next = self
+            .pending
+            .iter()
+            .filter(|(p, _)| disk(p).is_none_or(|d| busy.get(&d).copied().unwrap_or(0) < HDD_AT_ONCE))
+            .max_by_key(|(_, (frame, _, _))| *frame);
+        match next {
+            Some((path, (_, stamp, video))) => match path.parent() {
+                Some(dir) if !self.disks.contains_key(dir) => NextThumb::AskDisk(dir.to_path_buf()),
+                _ => NextThumb::Make(path.clone(), *stamp, *video),
+            },
+            None => NextThumb::Wait,
+        }
+    }
 }
 
 /// What a folder row should show.
@@ -518,29 +557,41 @@ impl GalleryIcons {
         }
 
         let thumb_queue: Arc<(Mutex<ThumbQueue>, Condvar)> = Arc::default();
-        for i in 0..THUMB_WORKERS {
+        for i in 0..thumb_workers() {
             let (queue, tx, wake) = (thumb_queue.clone(), tx.clone(), wake(ctx));
             let _ = std::thread::Builder::new().name(format!("yuva-thumb-{i}")).spawn(move || loop {
                 let job = {
                     let (lock, cv) = &*queue;
                     let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
                     loop {
-                        // Most recently asked first: what is on screen now.
-                        let next = q.pending.iter().max_by_key(|(_, (frame, _, _))| *frame).map(|(p, v)| (p.clone(), *v));
-                        if let Some((path, (_, stamp, video))) = next {
-                            q.pending.remove(&path);
-                            q.running.insert(path.clone());
-                            break (path, stamp, video, q.ffmpeg_setting.clone());
+                        match q.next() {
+                            NextThumb::Make(path, stamp, video) => {
+                                q.pending.remove(&path);
+                                q.running.insert(path.clone());
+                                break (path, stamp, video, q.ffmpeg_setting.clone());
+                            }
+                            NextThumb::AskDisk(dir) => {
+                                // Not while holding the queue: the window needs it every frame.
+                                drop(q);
+                                let disk = platform::spinning_disk(&dir);
+                                q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                if q.disks.len() > 4096 {
+                                    q.disks.clear();
+                                }
+                                q.disks.insert(dir, disk);
+                            }
+                            NextThumb::Wait => q = cv.wait(q).unwrap_or_else(|e| e.into_inner()),
                         }
-                        q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
                     }
                 };
                 let (path, stamp, video, ffmpeg_setting) = job;
-                // A decoder that trips over a damaged file must not take the worker with it (two of those, and the
+                // A decoder that trips over a damaged file must not take the worker with it (a few of those, and the
                 // folder view had no thumbnails any more).
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_thumb(&path, video, &ffmpeg_setting)))
                     .unwrap_or(None);
                 queue.0.lock().unwrap_or_else(|e| e.into_inner()).running.remove(&path);
+                // A worker held back by the spinning-disk limit may go now.
+                queue.1.notify_all();
                 let _ = tx.send(Reply::Thumb(path, stamp, image));
                 wake();
             });
@@ -777,6 +828,22 @@ mod tests {
         let thumb = video_thumb(&ffmpeg, &clip).expect("a frame");
         assert_eq!(thumb.size, [256, 144]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_spinning_disk_gets_two_at_once() {
+        let mut q = ThumbQueue::default();
+        q.pending.insert("/hdd/c".into(), (9, (0, 0), false));
+        assert!(matches!(q.next(), NextThumb::AskDisk(d) if d == Path::new("/hdd")));
+        q.disks.insert("/hdd".into(), Some(1));
+        q.disks.insert("/ssd".into(), None);
+        q.running.insert("/hdd/a".into());
+        assert!(matches!(q.next(), NextThumb::Make(p, ..) if p == Path::new("/hdd/c")));
+        q.running.insert("/hdd/b".into());
+        assert!(matches!(q.next(), NextThumb::Wait));
+        // Held back, but not in the way of another drive.
+        q.pending.insert("/ssd/x".into(), (1, (0, 0), false));
+        assert!(matches!(q.next(), NextThumb::Make(p, ..) if p == Path::new("/ssd/x")));
     }
 
     #[test]
