@@ -107,7 +107,7 @@ impl IDropSource_Impl for DropSource {
             // YUVA PATCH: a drag running on its own thread may not see the Esc key
             // message if Windows doesn't share the input state; ask the hardware too.
             DRAGDROP_S_CANCEL
-        } else if let Some(verdict) = self.0.verdict() {
+        } else if let Some(verdict) = self.0.verdict(grfkeystate.0 & MK_LBUTTON.0 == 0) {
             // YUVA PATCH: the button came up a while ago and the loop missed it
             // (see the watchdog module).
             verdict

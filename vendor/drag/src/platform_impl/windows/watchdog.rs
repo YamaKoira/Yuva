@@ -9,20 +9,24 @@
 // So a small thread asks the hardware instead while a drag runs. Once the button
 // has been up for GRACE and the loop still goes on, it wakes the loop with a
 // message, and QueryContinueDrag (through `Shared::verdict`) ends the drag.
+//
+// A program that is slow to answer holds up the loop as well. That isn't a missed
+// release: Windows' own message about it is still in the queue, and once the loop
+// gets to it, it's a normal drop.
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering::SeqCst},
-    Arc,
+    atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 
 use windows::{
     core::HRESULT,
     Win32::{
-        Foundation::{DRAGDROP_S_CANCEL, HWND, LPARAM, POINT, WPARAM},
+        Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, HWND, LPARAM, POINT, S_OK, WPARAM},
         Graphics::Gdi::ScreenToClient,
         UI::WindowsAndMessaging::{
-            GetCursorPos, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW,
+            GetCursorPos, GetGUIThreadInfo, GetMessageTime, GetWindowThreadProcessId, PostMessageW,
             PostThreadMessageW, GUITHREADINFO, WM_LBUTTONUP, WM_MOUSEMOVE,
         },
     },
@@ -41,6 +45,10 @@ const REPORT_AFTER: Duration = Duration::from_secs(5);
 pub(super) struct Shared {
     /// The button has been up for GRACE, yet the loop goes on.
     missed_release: AtomicBool,
+    /// When the button came up, on the clock of Windows' messages.
+    released_at: AtomicU32,
+    /// When the loop first asked after `missed_release`.
+    awake_since: Mutex<Option<Instant>>,
     /// QueryContinueDrag has ended the drag; the target may still be busy with the drop.
     ended: AtomicBool,
     /// DoDragDrop has returned.
@@ -51,16 +59,37 @@ impl Shared {
     /// For QueryContinueDrag: how to end a drag whose release got lost. None while all is well.
     /// Always a cancel: the cursor may be over another folder by now, and dragging again beats
     /// having the files land there.
-    pub(super) fn verdict(&self) -> Option<HRESULT> {
-        self.missed_release.load(SeqCst).then(|| {
-            log::warn!("Drag out: Windows missed the button release; cancelled the drag");
-            DRAGDROP_S_CANCEL
-        })
+    pub(super) fn verdict(&self, ole_says_up: bool) -> Option<HRESULT> {
+        if !self.missed_release.load(SeqCst) {
+            return None;
+        }
+
+        // The real release, just late. (The time tells it from the nudges, which come later.)
+        // SAFETY: plain Win32 call.
+        let message = unsafe { GetMessageTime() } as u32;
+        let since_release = message.wrapping_sub(self.released_at.load(SeqCst)) as i32;
+        if ole_says_up && (-100..=100).contains(&since_release) {
+            return Some(DRAGDROP_S_DROP);
+        }
+
+        // The loop may only just have come back from a slow program: let it get to its queue.
+        let mut awake = self.awake_since.lock().unwrap_or_else(|e| e.into_inner());
+        if awake.get_or_insert_with(Instant::now).elapsed() < GRACE {
+            return Some(S_OK);
+        }
+
+        log::warn!("Drag out: Windows missed the button release; cancelled the drag");
+        Some(DRAGDROP_S_CANCEL)
     }
 
     pub(super) fn ended(&self) {
         self.ended.store(true, SeqCst);
     }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetTickCount() -> u32;
 }
 
 /// Runs for as long as it lives. Start it on the thread that calls DoDragDrop.
@@ -120,6 +149,8 @@ fn watch(shared: &Shared, drag_thread: u32) {
             up_since = None;
         } else if up_since.is_none() {
             up_since = Some(Instant::now());
+            // SAFETY: plain Win32 call.
+            shared.released_at.store(unsafe { GetTickCount() }, SeqCst);
         }
 
         let up_for = up_since.map_or(Duration::ZERO, |since| since.elapsed());
