@@ -37,6 +37,7 @@ use windows::{
 };
 
 mod image;
+mod watchdog;
 
 static mut OLE_RESULT: Result<()> = Ok(());
 static OLE_UNINITIALIZE: Once = Once::new();
@@ -57,7 +58,7 @@ struct DataObject {
 }
 
 #[implement(IDropSource)]
-struct DropSource(());
+struct DropSource(std::sync::Arc<watchdog::Shared>);
 
 /// YUVA PATCH: is the (primary) mouse button really held right now?
 fn left_button_physically_down() -> bool {
@@ -91,8 +92,8 @@ fn escape_physically_down() -> bool {
 struct DummyDropSource(());
 
 impl DropSource {
-    fn new() -> Self {
-        Self(())
+    fn new(watch: std::sync::Arc<watchdog::Shared>) -> Self {
+        Self(watch)
     }
 }
 
@@ -102,10 +103,14 @@ impl IDropSource_Impl for DropSource {
         // YUVA PATCH: right-click toggles copy/move (see the toggle module).
         toggle::query(grfkeystate.0);
 
-        if fescapepressed.as_bool() || escape_physically_down() {
+        let verdict = if fescapepressed.as_bool() || escape_physically_down() {
             // YUVA PATCH: a drag running on its own thread may not see the Esc key
             // message if Windows doesn't share the input state; ask the hardware too.
             DRAGDROP_S_CANCEL
+        } else if let Some(verdict) = self.0.verdict() {
+            // YUVA PATCH: the button came up a while ago and the loop missed it
+            // (see the watchdog module).
+            verdict
         } else if (grfkeystate & MK_LBUTTON) == MODIFIERKEYS_FLAGS(0) && !left_button_physically_down() {
             // YUVA PATCH: OLE's key state comes from the thread's input state, which can still
             // say "up" when the window was only just brought back (a window above it minimised,
@@ -114,7 +119,13 @@ impl IDropSource_Impl for DropSource {
             DRAGDROP_S_DROP
         } else {
             S_OK
+        };
+
+        if verdict != S_OK {
+            self.0.ended();
         }
+
+        verdict
     }
 
     fn GiveFeedback(&self, dweffect: DROPEFFECT) -> HRESULT {
@@ -279,7 +290,8 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
                 // to panic here; report it as a failed drag instead.
                 let data_object: IDataObject =
                     get_file_data_object(&paths).ok_or(crate::Error::FailedToStartDrag)?;
-                let drop_source: IDropSource = DropSource::new().into();
+                let watch = watchdog::Watchdog::start();
+                let drop_source: IDropSource = DropSource::new(watch.shared()).into();
 
                 // YUVA PATCH: reset the toggle; the guard undoes any key tweak.
                 toggle::begin();
@@ -440,6 +452,9 @@ fn run_detached(
     // SAFETY: plain Win32 calls with thread ids of this process.
     let me = unsafe { GetCurrentThreadId() };
     let attached = unsafe { AttachThreadInput(me, ui_thread, 1) } != 0;
+    if !attached {
+        log::warn!("Drag out: could not share the window's mouse and keyboard state");
+    }
 
     // All COM objects live (and are released) inside this call, before OLE
     // is shut down for the thread.
@@ -459,7 +474,8 @@ fn run_detached(
 fn detached_drag_loop(paths: &[PathBuf], image: Image) -> std::result::Result<DetachedDrop, String> {
     let data_object: IDataObject =
         get_file_data_object(paths).ok_or_else(|| "failed to start drag".to_string())?;
-    let drop_source: IDropSource = DropSource::new().into();
+    let watch = watchdog::Watchdog::start();
+    let drop_source: IDropSource = DropSource::new(watch.shared()).into();
 
     // Right-click copy/move toggle: reset, and undo any key tweak at the end
     // (while this thread still shares the input state).
@@ -720,6 +736,18 @@ mod toggle {
         }
     }
 
+    /// The table holds the mouse buttons too, and it is shared with the window's
+    /// thread: writing back a copy read a moment ago could turn a button that was
+    /// just released into "held" again. Use what the hardware says.
+    fn refresh_left_button(state: &mut [u8; 256]) {
+        const VK_LBUTTON: usize = 0x01;
+        if super::left_button_physically_down() {
+            state[VK_LBUTTON] |= 0x80;
+        } else {
+            state[VK_LBUTTON] &= !0x80;
+        }
+    }
+
     fn apply(mode: u8, want_ctrl: bool, want_shift: bool) {
         if mode == 1 {
             // Mode 1: edit this thread's keyboard-state table.
@@ -727,9 +755,13 @@ mod toggle {
                 let mut state = [0u8; 256];
 
                 if GetKeyboardState(&mut state).is_ok() {
+                    let before = state;
                     set_bits(&mut state, &CTRL_KEYS, want_ctrl);
                     set_bits(&mut state, &SHIFT_KEYS, want_shift);
-                    let _ = SetKeyboardState(&state);
+                    if state != before {
+                        refresh_left_button(&mut state);
+                        let _ = SetKeyboardState(&state);
+                    }
                     EDITED.store(true, Relaxed);
                 }
             }
@@ -797,6 +829,7 @@ mod toggle {
                         }
                     }
 
+                    refresh_left_button(&mut state);
                     let _ = SetKeyboardState(&state);
                 }
             }
