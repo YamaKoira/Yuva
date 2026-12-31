@@ -11,7 +11,7 @@
 // message, and QueryContinueDrag (through `Shared::verdict`) ends the drag.
 
 use std::sync::{
-    atomic::{AtomicBool, AtomicI32, Ordering::SeqCst},
+    atomic::{AtomicBool, Ordering::SeqCst},
     Arc,
 };
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use windows::{
     core::HRESULT,
     Win32::{
-        Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, HWND, LPARAM, POINT, WPARAM},
+        Foundation::{DRAGDROP_S_CANCEL, HWND, LPARAM, POINT, WPARAM},
         Graphics::Gdi::ScreenToClient,
         UI::WindowsAndMessaging::{
             GetCursorPos, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW,
@@ -36,17 +36,11 @@ const GRACE: Duration = Duration::from_millis(300);
 const NUDGE_EVERY: Duration = Duration::from_millis(100);
 /// Still not over this long after the release: say so in the log, once.
 const REPORT_AFTER: Duration = Duration::from_secs(5);
-/// A missed release still counts as a drop if the cursor is this close (pixels)
-/// to where the button came up. Further away it's a cancel: better to drag
-/// again than to have the file land in whatever folder is there now.
-const DROP_RADIUS: i32 = 16;
 
 #[derive(Default)]
 pub(super) struct Shared {
     /// The button has been up for GRACE, yet the loop goes on.
     missed_release: AtomicBool,
-    release_x: AtomicI32,
-    release_y: AtomicI32,
     /// QueryContinueDrag has ended the drag; the target may still be busy with the drop.
     ended: AtomicBool,
     /// DoDragDrop has returned.
@@ -55,22 +49,13 @@ pub(super) struct Shared {
 
 impl Shared {
     /// For QueryContinueDrag: how to end a drag whose release got lost. None while all is well.
+    /// Always a cancel: the cursor may be over another folder by now, and dragging again beats
+    /// having the files land there.
     pub(super) fn verdict(&self) -> Option<HRESULT> {
-        if !self.missed_release.load(SeqCst) {
-            return None;
-        }
-
-        let near = cursor().is_some_and(|at| {
-            (at.x - self.release_x.load(SeqCst)).abs() <= DROP_RADIUS
-                && (at.y - self.release_y.load(SeqCst)).abs() <= DROP_RADIUS
-        });
-
-        log::warn!(
-            "Drag out: Windows missed the button release; ended the drag as a {}",
-            if near { "drop" } else { "cancel" }
-        );
-
-        Some(if near { DRAGDROP_S_DROP } else { DRAGDROP_S_CANCEL })
+        self.missed_release.load(SeqCst).then(|| {
+            log::warn!("Drag out: Windows missed the button release; cancelled the drag");
+            DRAGDROP_S_CANCEL
+        })
     }
 
     pub(super) fn ended(&self) {
@@ -130,15 +115,11 @@ fn watch(shared: &Shared, drag_thread: u32) {
         let already_missed = shared.missed_release.load(SeqCst);
 
         // Once missed, it stays missed: clicking around in a stuck drag must not
-        // look like a new release (and drop the files where that click was).
+        // look like a drag that is still going on.
         if button_down && !already_missed {
             up_since = None;
         } else if up_since.is_none() {
             up_since = Some(Instant::now());
-            if let Some(at) = cursor() {
-                shared.release_x.store(at.x, SeqCst);
-                shared.release_y.store(at.y, SeqCst);
-            }
         }
 
         let up_for = up_since.map_or(Duration::ZERO, |since| since.elapsed());
@@ -170,12 +151,6 @@ fn watch(shared: &Shared, drag_thread: u32) {
     }
 }
 
-fn cursor() -> Option<POINT> {
-    let mut at = POINT::default();
-    // SAFETY: the pointer is valid for the call.
-    unsafe { GetCursorPos(&mut at) }.ok().map(|()| at)
-}
-
 /// The hidden window of the drag loop: the one of the drag's own thread that has the mouse capture.
 fn capture_window(drag_thread: u32) -> Option<HWND> {
     let mut info = GUITHREADINFO {
@@ -197,7 +172,9 @@ fn capture_window(drag_thread: u32) -> Option<HWND> {
 fn nudge(ole_window: Option<HWND>, drag_thread: u32, button_down: bool) {
     const MK_LBUTTON: usize = 1;
 
-    let screen = cursor().unwrap_or_default();
+    let mut screen = POINT::default();
+    // SAFETY: the pointer is valid for the call.
+    let _ = unsafe { GetCursorPos(&mut screen) };
     let pack = |at: POINT| LPARAM((((at.y as u16 as u32) << 16) | at.x as u16 as u32) as i32 as isize);
     let keys = WPARAM(if button_down { MK_LBUTTON } else { 0 });
 
