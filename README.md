@@ -98,9 +98,9 @@ The repository includes Windows batch scripts. Video playback needs libmpv, so b
 1. Install Rust using [rustup](https://rustup.rs/). On Windows, install the required Microsoft C++ build tools if your Rust toolchain requests them.
 2. Clone or download this repository.
 3. Open the project directory.
-4. Run `build.bat`.
+4. Run `install.bat`: it builds Yuva (the `fast` profile) and installs it for you, in one go. No administrator rights needed.
 
-The script runs `cargo build --release` and copies `libmpv-2.dll` next to the executable. The executable is created at:
+To only build it, run `build.bat`. The script runs `cargo build --release` and copies `libmpv-2.dll` next to the executable. The executable is created at:
 
 ```text
 target\release\yuva.exe
@@ -112,7 +112,7 @@ You can also build from a terminal in the project directory (then copy `libmpv\l
 cargo build --release
 ```
 
-`build.bat` does that and puts `libmpv-2.dll` next to the program in `target\release`. `build-fast.bat` builds the `fast` profile instead (thin LTO: much quicker to build, nearly as fast to run) into `target\fast`; handy while trying things out.
+`build.bat` does that and puts `libmpv-2.dll` next to the program in `target\release`. `build-fast.bat` builds the `fast` profile instead (thin LTO: much quicker to build, nearly as fast to run) into `target\fast`; handy while trying things out. Both also copy the program and `libmpv-2.dll` to `release`, so that folder holds whichever you built last.
 
 To run Yuva directly from the command line:
 
@@ -136,9 +136,11 @@ Yuva writes its logs under `%LOCALAPPDATA%\Yuva\logs` (Windows) or `~/.local/sta
 
 ### Installing on Windows
 
-The `release` directory contains `install.bat` and `uninstall.bat` for the packaged application. The installer expects `yuva.exe` beside `install.bat`, copies `libmpv-2.dll` along when it is there (video playback needs it), requests administrator privileges, installs to `%ProgramFiles%\Yuva`, registers Yuva with Windows' **Open with** and default-app interfaces for its supported image extensions, videos, and sound files (which open Music mode), so Yuva can be chosen as the default for all of them in Default apps, and creates a Start Menu shortcut.
+The `release` directory contains `install.bat` and `uninstall.bat` for the packaged application. The installer expects `yuva.exe` beside `install.bat`, copies `libmpv-2.dll` along when it is there (video playback needs it), installs to `%LOCALAPPDATA%\Programs\Yuva` for your own account only (no administrator prompt), registers Yuva with Windows' **Open with** and default-app interfaces for its supported image extensions, videos, and sound files (which open Music mode), so Yuva can be chosen as the default for all of them in Default apps, and creates a Start Menu shortcut.
 
-To make a release package, put `install.bat` and `uninstall.bat` in a folder together with `yuva.exe` and `libmpv-2.dll` from `target\release`.
+Versions before 0.7.49 were installed for everyone, in `%ProgramFiles%\Yuva`. The installer offers to remove such a one first; that asks for administrator rights one last time.
+
+To make a release package, run `build.bat` and take `install.bat`, `uninstall.bat`, `yuva.exe` and `libmpv-2.dll` from `release`.
 
 To uninstall, run `uninstall.bat` from the installed application directory. The script removes Yuva's registrations and installed files; it does not change which application you have selected as your default in Windows settings.
 

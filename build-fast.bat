@@ -4,6 +4,10 @@ title Yuva - Fast build
 
 cd /d "%~dp0"
 
+rem install.bat runs this with /nopause. Exit code: 0 = built, 1 = failed, 2 = built but not copied to release\.
+set "NOPAUSE="
+if /I "%~1"=="/nopause" set "NOPAUSE=1"
+
 set "VER=?"
 for /f "tokens=3 delims= " %%v in ('findstr /b /c:"version" Cargo.toml') do (
     if "%VER%"=="?" set "VER=%%~v"
@@ -18,21 +22,21 @@ where cargo >nul 2>&1
 if errorlevel 1 (
     echo ERROR: Cargo was not found.
     echo Install Rust from https://rustup.rs/
-    pause
+    if not defined NOPAUSE pause
     exit /b 1
 )
 
 if not exist "libmpv\mpv.lib" (
     echo ERROR: libmpv\mpv.lib is missing.
     echo See libmpv\README.txt for the one-time setup.
-    pause
+    if not defined NOPAUSE pause
     exit /b 1
 )
 
 if not exist "libmpv\libmpv-2.dll" (
     echo ERROR: libmpv\libmpv-2.dll is missing.
     echo See libmpv\README.txt for the one-time setup.
-    pause
+    if not defined NOPAUSE pause
     exit /b 1
 )
 
@@ -54,15 +58,27 @@ cargo build --profile fast
 if errorlevel 1 (
     echo.
     echo BUILD FAILED.
-    pause
+    if not defined NOPAUSE pause
     exit /b 1
 )
 
+set "RESULT=0"
 copy /Y "libmpv\libmpv-2.dll" "target\fast\libmpv-2.dll" >nul
+
+rem release\ always holds whichever build was made last, ready for release\install.bat.
+copy /Y "target\fast\yuva.exe" "release\yuva.exe" >nul
+if errorlevel 1 set "RESULT=2"
+copy /Y "libmpv\libmpv-2.dll" "release\libmpv-2.dll" >nul
+if errorlevel 1 set "RESULT=2"
 
 echo.
 echo BUILD SUCCESSFUL
 echo Output: "%~dp0target\fast\yuva.exe"
-echo libmpv-2.dll was copied next to it.
+if "%RESULT%"=="0" (
+    echo It was copied to release\ too, with libmpv-2.dll.
+) else (
+    echo WARNING: it could not be copied to release\. Is the Yuva there still open?
+)
 echo.
-pause
+if not defined NOPAUSE pause
+exit /b %RESULT%

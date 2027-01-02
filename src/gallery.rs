@@ -484,8 +484,9 @@ fn find_yile() -> Option<PathBuf> {
 fn reveal_in_file_manager(path: &Path) {
     #[cfg(windows)]
     {
-        let yile = std::env::var_os("ProgramFiles")
-            .map(|dir| PathBuf::from(dir).join("Yile").join("yile.exe"))
+        // Where Yile's install.bat puts it.
+        let yile = std::env::var_os("LOCALAPPDATA")
+            .map(|dir| PathBuf::from(dir).join("Programs").join("Yile").join("yile.exe"))
             .filter(|exe| exe.is_file());
         if let Some(yile) = yile {
             if std::process::Command::new(yile).arg("--tab").arg(path).spawn().is_ok() {

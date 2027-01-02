@@ -3,17 +3,12 @@
 setlocal
 title Yuva Installer
 
-set "INSTALL_DIR=%ProgramFiles%\Yuva"
+rem Installs Yuva for you only: your own profile and HKCU. No administrator needed.
+set "INSTALL_DIR=%LOCALAPPDATA%\Programs\Yuva"
+set "OLD_DIR=%ProgramFiles%\Yuva"
 set "SOURCE_DIR=%~dp0"
-set "SOURCE_EXE=%SOURCE_DIR%Yuva.exe"
+set "SOURCE_EXE=%SOURCE_DIR%yuva.exe"
 set "SOURCE_DLL=%SOURCE_DIR%libmpv-2.dll"
-
-:: Request administrator privileges.
-net session >nul 2>&1
-if errorlevel 1 (
-    powershell -NoProfile -Command "Start-Process -FilePath '%ComSpec%' -ArgumentList '/c """"%~f0""""' -Verb RunAs"
-    exit /b
-)
 
 if not exist "%SOURCE_EXE%" (
     echo ERROR: yuva.exe must be beside install.bat.
@@ -21,17 +16,40 @@ if not exist "%SOURCE_EXE%" (
     exit /b 1
 )
 
-:: tasklist's default table has PID and memory columns, so an exact-line
-:: match never finds the process. CSV makes the exe name a stable first field.
-set "YUVA_RUNNING="
-for /f "tokens=1 delims=," %%A in ('tasklist /FI "IMAGENAME eq yuva.exe" /FO CSV /NH') do (
-    if /I "%%~A"=="yuva.exe" set "YUVA_RUNNING=1"
-)
-if defined YUVA_RUNNING (
-    echo Please close yuva before installing or upgrading.
-    pause
-    exit /b 1
-)
+rem Never closed by force: there may be many windows open.
+call :is_running
+if errorlevel 1 goto closed
+echo Yuva is open. Close all its windows and the installation goes on by itself.
+:wait_closed
+ping -n 2 127.0.0.1 >nul
+call :is_running
+if not errorlevel 1 goto wait_closed
+:closed
+
+rem Versions before 0.7.49 were installed for everyone, in Program Files.
+if not exist "%OLD_DIR%\yuva.exe" goto old_gone
+if not exist "%OLD_DIR%\uninstall.bat" goto old_stays
+echo.
+echo An older Yuva is installed in "%OLD_DIR%".
+echo Removing it asks for administrator rights, one last time. Your settings stay.
+choice /C YN /M "Remove the old one now"
+if errorlevel 2 goto old_stays
+call "%OLD_DIR%\uninstall.bat"
+if errorlevel 1 goto old_stays
+echo Waiting for the old uninstaller (answer Y in its window)...
+set /a OLD_WAIT=0
+:wait_old
+if not exist "%OLD_DIR%\yuva.exe" goto old_gone
+set /a OLD_WAIT+=1
+if %OLD_WAIT% GEQ 90 goto old_stays
+ping -n 2 127.0.0.1 >nul
+goto wait_old
+:old_stays
+echo.
+echo NOTE: the old Yuva is still in "%OLD_DIR%". The new one works beside it;
+echo run uninstall.bat in that folder to remove the old one.
+echo.
+:old_gone
 
 if not exist "%INSTALL_DIR%" (
     mkdir "%INSTALL_DIR%"
@@ -60,9 +78,9 @@ if exist "%SOURCE_DIR%uninstall.bat" (
 
 :: Register Yuva's application capabilities.
 set "CAPS=Software\Yuva\Capabilities"
-reg add "HKLM\%CAPS%" /v ApplicationName /t REG_SZ /d "Yuva" /f >nul
-reg add "HKLM\%CAPS%" /v ApplicationDescription /t REG_SZ /d "Yuva image viewer" /f >nul
-reg add "HKLM\%CAPS%" /v ApplicationIcon /t REG_SZ /d "%INSTALL_DIR%\yuva.exe,0" /f >nul
+reg add "HKCU\%CAPS%" /v ApplicationName /t REG_SZ /d "Yuva" /f >nul
+reg add "HKCU\%CAPS%" /v ApplicationDescription /t REG_SZ /d "Yuva image viewer" /f >nul
+reg add "HKCU\%CAPS%" /v ApplicationIcon /t REG_SZ /d "%INSTALL_DIR%\yuva.exe,0" /f >nul
 
 :: Register each supported image format.
 :: Second argument is the name Explorer shows in the "Type" column.
@@ -117,20 +135,20 @@ call :register_video ogv  "OGV File"
 call :register_video 3gp  "3GP File"
 
 :: Let the "Open with" list launch Yuva properly.
-reg add "HKLM\Software\Classes\Applications\yuva.exe" /v FriendlyAppName /t REG_SZ /d "Yuva" /f >nul
-reg add "HKLM\Software\Classes\Applications\yuva.exe\shell\open\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yuva.exe\" \"%%1\"" /f >nul
+reg add "HKCU\Software\Classes\Applications\yuva.exe" /v FriendlyAppName /t REG_SZ /d "Yuva" /f >nul
+reg add "HKCU\Software\Classes\Applications\yuva.exe\shell\open\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yuva.exe\" \"%%1\"" /f >nul
 
 :: Advertise Yuva to Windows' default-app interface.
-reg add "HKLM\Software\RegisteredApplications" /v Yuva /t REG_SZ /d "%CAPS%" /f >nul
+reg add "HKCU\Software\RegisteredApplications" /v Yuva /t REG_SZ /d "%CAPS%" /f >nul
 
 :: Create Start Menu shortcut.
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
- "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Yuva.lnk')); $s.TargetPath='%INSTALL_DIR%\yuva.exe'; $s.WorkingDirectory='%INSTALL_DIR%'; $s.Description='yuva image viewer'; $s.IconLocation='%INSTALL_DIR%\yuva.exe,0'; $s.Save()"
+ "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Yuva.lnk')); $s.TargetPath='%INSTALL_DIR%\yuva.exe'; $s.WorkingDirectory='%INSTALL_DIR%'; $s.Description='yuva image viewer'; $s.IconLocation='%INSTALL_DIR%\yuva.exe,0'; $s.Save()"
 
 if errorlevel 1 goto failed
 
 echo.
-echo Yuva was installed successfully.
+echo Yuva was installed in "%INSTALL_DIR%".
 echo Open Start and search for Yuva.
 echo To select it as your default viewer, open Windows Default apps settings.
 echo.
@@ -153,14 +171,19 @@ goto register_body
 set "EXT=%~1"
 set "LABEL=%~2"
 
-reg add "HKLM\Software\Classes\%PROGID%" /ve /t REG_SZ /d "%LABEL%" /f >nul
-reg add "HKLM\Software\Classes\%PROGID%\DefaultIcon" /ve /t REG_SZ /d "%INSTALL_DIR%\yuva.exe,0" /f >nul
-reg add "HKLM\Software\Classes\%PROGID%\shell\open\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yuva.exe\" \"%%1\"" /f >nul
+reg add "HKCU\Software\Classes\%PROGID%" /ve /t REG_SZ /d "%LABEL%" /f >nul
+reg add "HKCU\Software\Classes\%PROGID%\DefaultIcon" /ve /t REG_SZ /d "%INSTALL_DIR%\yuva.exe,0" /f >nul
+reg add "HKCU\Software\Classes\%PROGID%\shell\open\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yuva.exe\" \"%%1\"" /f >nul
 
-reg add "HKLM\%CAPS%\FileAssociations" /v ".%EXT%" /t REG_SZ /d "%PROGID%" /f >nul
-reg add "HKLM\Software\Classes\Applications\yuva.exe\SupportedTypes" /v ".%EXT%" /t REG_SZ /d "" /f >nul
-reg add "HKLM\Software\Classes\.%EXT%\OpenWithProgids" /v "%PROGID%" /t REG_NONE /f >nul
+reg add "HKCU\%CAPS%\FileAssociations" /v ".%EXT%" /t REG_SZ /d "%PROGID%" /f >nul
+reg add "HKCU\Software\Classes\Applications\yuva.exe\SupportedTypes" /v ".%EXT%" /t REG_SZ /d "" /f >nul
+reg add "HKCU\Software\Classes\.%EXT%\OpenWithProgids" /v "%PROGID%" /t REG_NONE /f >nul
 exit /b 0
+
+rem errorlevel 0 = a Yuva is running
+:is_running
+tasklist /NH /FI "IMAGENAME eq yuva.exe" 2>nul | "%SystemRoot%\System32\find.exe" /I "yuva.exe" >nul
+exit /b %errorlevel%
 
 :failed
 echo.

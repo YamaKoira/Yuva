@@ -64,5 +64,11 @@ fi
 echo
 echo "BUILD SUCCESSFUL"
 echo "Output: $PWD/target/release/yuva"
+# release/ always holds whichever build was made last, ready for release/install.sh.
+if install -m755 "target/release/yuva" release/yuva; then
+    echo "It was copied to release/ too."
+else
+    echo "WARNING: it could not be copied to release/." >&2
+fi
 echo "libmpv is linked dynamically; there is nothing to copy next to it."
 echo "Install it with: bash release/install.sh"

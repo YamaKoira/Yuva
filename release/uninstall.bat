@@ -3,15 +3,8 @@
 setlocal
 title Yuva Uninstaller
 
-set "INSTALL_DIR=%ProgramFiles%\Yuva"
+set "INSTALL_DIR=%LOCALAPPDATA%\Programs\Yuva"
 set "CAPS=Software\Yuva\Capabilities"
-
-:: Request administrator privileges.
-net session >nul 2>&1
-if errorlevel 1 (
-    powershell -NoProfile -Command "Start-Process -FilePath '%ComSpec%' -ArgumentList '/c """"%~f0""""' -Verb RunAs"
-    exit /b
-)
 
 if not exist "%INSTALL_DIR%\yuva.exe" (
     echo Yuva installation was not found.
@@ -39,16 +32,16 @@ choice /C YN /M "Uninstall Yuva"
 if errorlevel 2 exit /b 0
 
 :: Remove the application registration.
-reg delete "HKLM\Software\RegisteredApplications" /v Yuva /f >nul 2>&1
-reg delete "HKLM\Software\Yuva" /f >nul 2>&1
+reg delete "HKCU\Software\RegisteredApplications" /v Yuva /f >nul 2>&1
+reg delete "HKCU\Software\Yuva" /f >nul 2>&1
 
 for %%E in (png apng jpg jpeg jpe jfif gif webp bmp tif tiff ico tga qoi) do call :unregister "%%E"
 for %%E in (mp3 flac wav ogg oga opus m4a aac wma aiff aif ape wv mka) do call :unregister_audio "%%E"
 for %%E in (mp4 mkv webm mov avi m4v wmv flv ts mts m2ts mpg mpeg ogv 3gp) do call :unregister_video "%%E"
 
-reg delete "HKLM\Software\Classes\Applications\yuva.exe" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\Applications\yuva.exe" /f >nul 2>&1
 
-del /f /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Yuva.lnk" >nul 2>&1
+del /f /q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Yuva.lnk" >nul 2>&1
 
 :: Use a separate process to remove the installation directory,
 :: including this running script.
@@ -86,6 +79,6 @@ goto unregister_body
 
 :unregister_body
 set "EXT=%~1"
-reg delete "HKLM\Software\Classes\%PROGID%" /f >nul 2>&1
-reg delete "HKLM\Software\Classes\.%EXT%\OpenWithProgids" /v "%PROGID%" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\%PROGID%" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\.%EXT%\OpenWithProgids" /v "%PROGID%" /f >nul 2>&1
 exit /b 0
