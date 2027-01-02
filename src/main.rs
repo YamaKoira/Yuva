@@ -671,6 +671,8 @@ impl eframe::App for Yuva {
                 "yuva",
                 false,
                 first_window && self.settings.tile_spawn,
+                // (Not when it was given a place.)
+                (first_window && self.settings.tile_with_yile && tile::from_args().is_none()).then_some("yile"),
                 (first_window && centered).then_some(self.settings.centered_shares()),
             );
         }
@@ -680,11 +682,21 @@ impl eframe::App for Yuva {
             if self.own_hwnd != 0 {
                 // Started with --tile (from another Yuva), or, with tiling on, next to the topmost
                 // other Yuva window whoever started this one (Explorer, Yile, the taskbar...).
-                let place = self.pending_tile.take().or_else(|| {
-                    (self.settings.tile_spawn && self.music.is_none() && self.music_window_pending.is_none())
-                        .then(|| tile::sibling_place(self.own_hwnd, false))
-                        .flatten()
-                });
+                // Failing that, on the half of the screen a snapped Yile leaves free.
+                let picture_window = self.music.is_none() && self.music_window_pending.is_none();
+                let place = self
+                    .pending_tile
+                    .take()
+                    .or_else(|| {
+                        (self.settings.tile_spawn && picture_window)
+                            .then(|| tile::sibling_place(self.own_hwnd, false))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (self.settings.tile_with_yile && picture_window)
+                            .then(|| tile::beside_app(self.own_hwnd, "yile.exe", self.settings.system_titlebar))
+                            .flatten()
+                    });
                 if let Some(place) = place {
                     tile::apply(self.own_hwnd, place);
                 } else {
@@ -1296,12 +1308,13 @@ fn main() -> eframe::Result {
         // "Centered" in Settings: eframe still puts back the last size (and
         // maximised state), but places the window in the middle of the main screen.
         centered,
-        // Either way no smaller than the minimum in Settings (the "Centered" limit wins if they clash).
+        // Either way no smaller than the minimum in Settings (the "Centered" limit wins if they clash),
+        // or exactly that size with "Always this size".
         window_builder: (music_window.is_none() && !tiled).then(|| {
             let settings = stored_settings().unwrap_or_default();
-            let (min, shares) = (settings.min_start_size(), settings.centered_shares());
+            let (size, always, shares) = (settings.min_start_size(), settings.start_size_always, settings.centered_shares());
             Box::new(move |builder| {
-                let builder = window_size::grow_to_minimum(builder, min, centered);
+                let builder = window_size::apply_start_size(builder, size, always, centered);
                 if centered { fit_centered_window(builder, shares) } else { builder }
             }) as eframe::WindowBuilderHook
         }),

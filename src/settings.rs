@@ -159,9 +159,13 @@ pub(crate) struct Settings {
     /// The picture window never opens smaller than this (making it smaller afterwards is fine).
     pub(crate) start_min_w: f32,
     pub(crate) start_min_h: f32,
+    /// Open at exactly that size every time, whatever size the window last had.
+    pub(crate) start_size_always: bool,
     /// Tile-aware windows: "Open in new instance" from a window snapped to one side (or
     /// maximised) opens the new one right on top of it.
     pub(crate) tile_spawn: bool,
+    /// Yile snapped to one half of the screen: a new Yuva opens on the other half.
+    pub(crate) tile_with_yile: bool,
     /// Started without a file: the folder view opens here.
     pub(crate) start_folder: StartFolder,
     /// The fixed start folder (StartFolder::Fixed).
@@ -215,7 +219,9 @@ impl Default for Settings {
             centered_max_h: 80.0,
             start_min_w: 800.0,
             start_min_h: 600.0,
+            start_size_always: false,
             tile_spawn: false,
+            tile_with_yile: false,
             start_folder: StartFolder::Home,
             start_folder_path: String::new(),
             last_folder: String::new(),
@@ -266,7 +272,11 @@ pub(crate) fn parse_hex_color(text: &str) -> Option<egui::Color32> {
 
 impl Settings {
     /// The "Centered" size limits as shares of the screen (width, height), kept sane.
+    /// With "Always this size" only the screen itself limits it.
     pub(crate) fn centered_shares(&self) -> (f32, f32) {
+        if self.start_size_always {
+            return (1.0, 1.0);
+        }
         let share = |p: f32| if p.is_finite() { p.clamp(10.0, 100.0) / 100.0 } else { 0.8 };
         (share(self.centered_max_w), share(self.centered_max_h))
     }

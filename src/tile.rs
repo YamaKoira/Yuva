@@ -9,6 +9,8 @@
 //! A window started some other way (Explorer, the taskbar, another app) looks for an open window of the same
 //! program itself (`sibling_place`) and tiles against the topmost one.
 //!
+//! Only in Yuva's copy: `beside_app`, the free half beside a snapped window of another program (Yile).
+//!
 //! Linux (KDE Plasma on Wayland): apps can't place their own windows there, so a short KWin script does the same
 //! thing, and "Start centered" too (`kwin_arrange`).
 
@@ -127,7 +129,6 @@ pub fn spawn_place(hwnd: isize, mirror: bool) -> Option<Place> {
         return None;
     }
     const MONITOR_DEFAULTTONEAREST: u32 = 2;
-    const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
     // SAFETY: plain Win32 calls on our own window, with correctly sized out-parameters.
     unsafe {
         let work = work_of(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))?;
@@ -136,6 +137,29 @@ pub fn spawn_place(hwnd: isize, mirror: bool) -> Option<Place> {
             let (w, h) = (work.r - work.l, work.b - work.t);
             return Some(Place::Max(work.l + w / 10, work.t + h / 10, w * 8 / 10, h * 8 / 10));
         }
+    }
+    // Back to a whole-window rectangle: add the invisible borders again (the new window has the same ones).
+    let (target, borders) = snapped_target(hwnd, mirror)?;
+    Some(with_borders(target, borders))
+}
+
+/// A rectangle as the eye sees it, plus a window's invisible borders (left, top, right, bottom).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn with_borders(target: R, [l, t, r, b]: [i32; 4]) -> Place {
+    let (x, y) = (target.l - l, target.t - t);
+    Place::Rect(x, y, target.r + r - x, target.b + b - y)
+}
+
+/// Where a new window goes against `hwnd` if that's snapped (see `decide`), as the eye sees it, and the
+/// invisible resize borders `hwnd` has around it (left, top, right, bottom).
+#[cfg(windows)]
+fn snapped_target(hwnd: isize, mirror: bool) -> Option<(R, [i32; 4])> {
+    use win::*;
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+    // SAFETY: plain Win32 queries, with correctly sized out-parameters.
+    unsafe {
+        let work = work_of(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))?;
         let mut outer = Rect::default();
         if GetWindowRect(hwnd, &mut outer) == 0 {
             return None;
@@ -146,10 +170,7 @@ pub fn spawn_place(hwnd: isize, mirror: bool) -> Option<Place> {
             seen = outer;
         }
         let target = decide(r(seen), r(work), mirror)?;
-        // Back to a whole-window rectangle: add the invisible borders again (the new window has the same ones).
-        let (bl, bt, br, bb) = (seen.l - outer.l, seen.t - outer.t, outer.r - seen.r, outer.b - seen.b);
-        let (l, t, rr, b) = (target.l - bl, target.t - bt, target.r + br, target.b + bb);
-        Some(Place::Rect(l, t, rr - l, b - t))
+        Some((target, [seen.l - outer.l, seen.t - outer.t, outer.r - seen.r, outer.b - seen.b]))
     }
 }
 
@@ -162,7 +183,31 @@ pub fn spawn_place(_hwnd: isize, _mirror: bool) -> Option<Place> {
 /// (whoever started us). None: there is none, or it isn't snapped or maximised.
 #[cfg(windows)]
 pub fn sibling_place(own_hwnd: isize, mirror: bool) -> Option<Place> {
-    spawn_place(sibling_window(own_hwnd)?, mirror)
+    let exe = exe_name(&std::env::current_exe().ok()?.to_string_lossy());
+    spawn_place(*windows_of(own_hwnd, &exe).first()?, mirror)
+}
+
+/// The free half of the screen beside a snapped window of another program (`exe`, like "yile.exe"): the topmost
+/// snapped one (its floating windows and dialogs don't count). None: there is none, or a maximised one is on top.
+/// `framed`: our window has the system frame (that program's has), so it gets the same invisible borders; Yuva's
+/// own titlebar has none, and the picture reaches the window's very edge.
+#[cfg(windows)]
+pub fn beside_app(own_hwnd: isize, exe: &str, framed: bool) -> Option<Place> {
+    for hwnd in windows_of(own_hwnd, exe) {
+        // SAFETY: a plain Win32 query.
+        if unsafe { win::IsZoomed(hwnd) } != 0 {
+            return None;
+        }
+        if let Some((target, borders)) = snapped_target(hwnd, true) {
+            return Some(with_borders(target, if framed { borders } else { [0; 4] }));
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+pub fn beside_app(_own_hwnd: isize, _exe: &str, _framed: bool) -> Option<Place> {
+    None
 }
 
 #[cfg(not(windows))]
@@ -170,9 +215,16 @@ pub fn sibling_place(_own_hwnd: isize, _mirror: bool) -> Option<Place> {
     None
 }
 
-/// The topmost visible, not minimised, top-level window of another process running the same .exe as us.
+/// "yuva.exe" from a whole path, in lower case.
 #[cfg(windows)]
-fn sibling_window(own_hwnd: isize) -> Option<isize> {
+fn exe_name(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase()
+}
+
+/// The visible, not minimised, top-level windows of other processes running `exe` (a lower-case file name),
+/// topmost first.
+#[cfg(windows)]
+fn windows_of(own_hwnd: isize, exe: &str) -> Vec<isize> {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn EnumWindows(callback: unsafe extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
@@ -195,11 +247,7 @@ fn sibling_window(own_hwnd: isize) -> Option<isize> {
         own: isize,
         own_pid: u32,
         exe: String,
-        found: isize,
-    }
-
-    fn exe_name(path: &str) -> String {
-        path.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase()
+        found: Vec<isize>,
     }
 
     unsafe extern "system" fn each(hwnd: isize, lparam: isize) -> i32 {
@@ -225,31 +273,30 @@ fn sibling_window(own_hwnd: isize) -> Option<isize> {
             let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) != 0;
             CloseHandle(process);
             if ok && exe_name(&String::from_utf16_lossy(&buf[..len as usize])) == search.exe {
-                search.found = hwnd;
-                return 0;
+                search.found.push(hwnd);
             }
         }
         1
     }
 
-    let exe = exe_name(&std::env::current_exe().ok()?.to_string_lossy());
     // SAFETY: plain Win32 call.
     let own_pid = unsafe { GetCurrentProcessId() };
-    let mut search = Search { own: own_hwnd, own_pid, exe, found: 0 };
-    // Windows lists top-level windows from the top of the stack down: the first match is the topmost.
+    let mut search = Search { own: own_hwnd, own_pid, exe: exe.to_owned(), found: Vec::new() };
+    // Windows lists top-level windows from the top of the stack down.
     // SAFETY: the callback only touches `search`, which outlives the call.
     unsafe { EnumWindows(each, &mut search as *mut Search as isize) };
-    (search.found != 0).then_some(search.found)
+    search.found
 }
 
 /// Linux, KDE Plasma (KWin): places our newly opened window from a KWin script, since Wayland apps can't place
 /// themselves. With `tile`, it goes where the topmost other window of the same app (`app_id`) is snapped: the
-/// same place, or the other half with `mirror` (maximised: maximised on that screen). Otherwise, with
+/// same place, or the other half with `mirror` (maximised: maximised on that screen). Otherwise, with `beside`
+/// (another app's id), on the free half beside that app's topmost snapped window. Otherwise, with
 /// `center_share`, it's centred on the active screen, at most that share of the screen in size. Elsewhere
 /// (another desktop, X11) nothing happens. Runs on its own thread.
 #[cfg(target_os = "linux")]
-pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option<(f32, f32)>) {
-    if !(tile || center_share.is_some()) || std::env::var_os("WAYLAND_DISPLAY").is_none() {
+pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, beside: Option<&str>, center_share: Option<(f32, f32)>) {
+    if !(tile || beside.is_some() || center_share.is_some()) || std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return;
     }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
@@ -261,6 +308,7 @@ pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option
         .replace("%PID%", &pid.to_string())
         .replace("%CLASS%", &app_id.replace(['"', '\\'], ""))
         .replace("%MIRROR%", if mirror { "true" } else { "false" })
+        .replace("%BESIDE%", &beside.unwrap_or_default().replace(['"', '\\'], ""))
         .replace("%TILE%", if tile { "true" } else { "false" })
         .replace("%CENTER_H%", &center_share.map(|s| s.1.to_string()).unwrap_or_else(|| "0".into()))
         .replace("%CENTER%", &center_share.map(|s| s.0.to_string()).unwrap_or_else(|| "0".into()));
@@ -302,13 +350,13 @@ pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option
 
 #[cfg(not(target_os = "linux"))]
 #[allow(dead_code)]
-pub fn kwin_arrange(_app_id: &str, _mirror: bool, _tile: bool, _center_share: Option<(f32, f32)>) {}
+pub fn kwin_arrange(_app_id: &str, _mirror: bool, _tile: bool, _beside: Option<&str>, _center_share: Option<(f32, f32)>) {}
 
 /// Run inside KWin (KWin 6 scripting API).
 #[cfg(target_os = "linux")]
 const KWIN_SCRIPT: &str = r#"
 (function () {
-    const PID = %PID%, CLASS = "%CLASS%", MIRROR = %MIRROR%, TILE = %TILE%, CENTER = %CENTER%, CENTER_H = %CENTER_H%;
+    const PID = %PID%, CLASS = "%CLASS%", BESIDE = "%BESIDE%", MIRROR = %MIRROR%, TILE = %TILE%, CENTER = %CENTER%, CENTER_H = %CENTER_H%;
     const T = 12;
     const near = (a, b) => Math.abs(a - b) <= T;
     const isMain = (w) => w.normalWindow && !w.transient && !w.minimized;
@@ -322,12 +370,24 @@ const KWIN_SCRIPT: &str = r#"
         return null;
     }
 
+    // Tiles on the free half beside the other app's topmost snapped window. Not if a maximised one is on top.
+    function tileBeside(me) {
+        const stack = workspace.stackingOrder;
+        for (let i = stack.length - 1; i >= 0; i--) {
+            const w = stack[i];
+            if (w.pid === PID || !isMain(w) || w.resourceClass !== BESIDE) continue;
+            if (w.maximizeMode === 3) return false;
+            if (tileAgainst(me, w, true)) return true;
+        }
+        return false;
+    }
+
     const describe = (w) => {
         const f = w.frameGeometry;
         return `${f.x},${f.y} ${f.width}x${f.height} max=${w.maximizeMode} tile=${w.tile ? "yes" : "no"}`;
     };
 
-    function tileAgainst(me, sib) {
+    function tileAgainst(me, sib, mirror) {
         const area = workspace.clientArea(KWin.MaximizeArea, sib);
         const f = sib.frameGeometry;
         const maximized = sib.maximizeMode === 3
@@ -341,7 +401,7 @@ const KWIN_SCRIPT: &str = r#"
         const left = near(f.x, area.x) && f.x + f.width < area.x + area.width - T;
         const right = near(f.x + f.width, area.x + area.width) && f.x > area.x + T;
         let target = null;
-        if ((left || right) && !MIRROR) {
+        if ((left || right) && !mirror) {
             target = { x: f.x, y: f.y, width: f.width, height: f.height };
         } else if (left) {
             target = { x: f.x + f.width, y: area.y, width: area.x + area.width - (f.x + f.width), height: area.height };
@@ -352,7 +412,7 @@ const KWIN_SCRIPT: &str = r#"
         me.setMaximize(false, false);
         me.frameGeometry = target;
         // In the same KWin tile too, so it behaves as tiled (dragging it off gives its old size back).
-        if (!MIRROR && sib.tile) {
+        if (!mirror && sib.tile) {
             try { me.tile = sib.tile; } catch (e) {}
         }
         return true;
@@ -370,8 +430,12 @@ const KWIN_SCRIPT: &str = r#"
     function arrange(me) {
         const sib = TILE ? sibling() : null;
         print(`${CLASS}-arrange: new ${describe(me)}; tiling against ${sib ? describe(sib) : "nothing"}`);
-        if (sib && tileAgainst(me, sib)) {
+        if (sib && tileAgainst(me, sib, MIRROR)) {
             print(`${CLASS}-arrange: tiled to ${describe(me)}`);
+            return;
+        }
+        if (BESIDE && tileBeside(me)) {
+            print(`${CLASS}-arrange: beside ${BESIDE}, ${describe(me)}`);
             return;
         }
         if (CENTER > 0) {
@@ -410,6 +474,10 @@ pub fn apply(hwnd: isize, place: Place) {
     unsafe {
         match place {
             Place::Rect(x, y, w, h) => {
+                // (It may have come back maximised, as the last one was closed.)
+                if IsZoomed(hwnd) != 0 {
+                    ShowWindow(hwnd, 9); // SW_RESTORE
+                }
                 SetWindowPos(hwnd, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             Place::Max(x, y, w, h) => {
@@ -446,6 +514,13 @@ mod tests {
         // Floating windows aren't tiled.
         assert_eq!(decide(R { l: 100, t: 100, r: 900, b: 800 }, WORK, true), None);
         assert_eq!(decide(R { l: 0, t: 100, r: 900, b: 1040 }, WORK, true), None);
+    }
+
+    #[test]
+    fn borders_go_around_what_is_seen() {
+        let right = R { l: 960, t: 0, r: 1920, b: 1040 };
+        assert_eq!(with_borders(right, [0; 4]), Place::Rect(960, 0, 960, 1040));
+        assert_eq!(with_borders(right, [7, 0, 7, 7]), Place::Rect(953, 0, 974, 1047));
     }
 
     #[test]

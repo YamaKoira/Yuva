@@ -1,5 +1,5 @@
-//! The size the picture window opens at: never below the minimum from Settings, and never the
-//! "size" of a minimised window.
+//! The size the picture window opens at: never below the minimum from Settings (or always
+//! exactly that size), and never the "size" of a minimised window.
 
 use std::sync::atomic::AtomicBool;
 
@@ -12,30 +12,33 @@ const WINDOW_KEY: &str = "window";
 /// Smaller than this isn't a size anyone left the window at.
 const REAL_WINDOW: f32 = 64.0;
 
-/// The window was made larger where it last was, so it may reach past the screen's edge (see `keep_on_screen`).
-static GREW_IN_PLACE: AtomicBool = AtomicBool::new(false);
+/// The window was resized where it last was, so it may reach past the screen's edge (see `keep_on_screen`).
+static RESIZED_IN_PLACE: AtomicBool = AtomicBool::new(false);
 
-/// Makes the window about to open at least `min`. A centred one grows from its middle (so it stays
-/// centred); otherwise its top-left corner stays put.
-pub(crate) fn grow_to_minimum(builder: egui::ViewportBuilder, min: Vec2, centered: bool) -> egui::ViewportBuilder {
+/// Makes the window about to open at least `wanted`, or exactly that with `always`. A centred one changes
+/// around its middle (so it stays centred); otherwise its top-left corner stays put.
+pub(crate) fn apply_start_size(builder: egui::ViewportBuilder, wanted: Vec2, always: bool, centered: bool) -> egui::ViewportBuilder {
+    // eframe also puts back the last window's maximised state.
+    let builder = if always { builder.with_maximized(false).with_fullscreen(false) } else { builder };
+
     let Some(size) = builder.inner_size else {
         return builder;
     };
 
-    let grown = size.max(min);
-    if grown == size {
+    let new = if always { wanted } else { size.max(wanted) };
+    if new == size {
         return builder;
     }
 
-    tracing::debug!(?size, ?grown, "Window opens at the minimum start size");
+    tracing::debug!(?size, ?new, always, "Window opens at the start size from Settings");
 
     let position = builder.position;
-    let builder = builder.with_inner_size(grown);
+    let builder = builder.with_inner_size(new);
 
     match position {
-        Some(pos) if centered => builder.with_position(pos - (grown - size) / 2.0),
+        Some(pos) if centered => builder.with_position(pos - (new - size) / 2.0),
         _ => {
-            GREW_IN_PLACE.store(!centered, Ordering::Relaxed);
+            RESIZED_IN_PLACE.store(!centered, Ordering::Relaxed);
             builder
         }
     }
@@ -59,8 +62,8 @@ pub(crate) fn keep_real_window(storage: &mut dyn eframe::Storage, last: &mut Opt
     }
 }
 
-/// A window that grew where it last was: move it back inside its screen if it now reaches past the edge
-/// (and make it fit, if the minimum is larger than the screen). Call once the window exists.
+/// A window resized where it last was: move it back inside its screen if it now reaches past the edge
+/// (and make it fit, if the size from Settings is larger than the screen). Call once the window exists.
 #[cfg(windows)]
 pub(crate) fn keep_on_screen(hwnd: isize) {
     #[repr(C)]
@@ -95,7 +98,7 @@ pub(crate) fn keep_on_screen(hwnd: isize) {
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
 
-    if hwnd == 0 || !GREW_IN_PLACE.swap(false, Ordering::Relaxed) {
+    if hwnd == 0 || !RESIZED_IN_PLACE.swap(false, Ordering::Relaxed) {
         return;
     }
 
@@ -135,14 +138,32 @@ mod tests {
         let min = Vec2::new(800.0, 600.0);
         let window = |w: f32, h: f32| egui::ViewportBuilder::default().with_inner_size([w, h]).with_position([100.0, 100.0]);
 
-        let centered = grow_to_minimum(window(400.0, 700.0), min, true);
+        let centered = apply_start_size(window(400.0, 700.0), min, false, true);
         assert_eq!(centered.inner_size, Some(Vec2::new(800.0, 700.0)));
         assert_eq!(centered.position, Some(Pos2::new(-100.0, 100.0)));
 
-        let in_place = grow_to_minimum(window(400.0, 300.0), min, false);
+        let in_place = apply_start_size(window(400.0, 300.0), min, false, false);
         assert_eq!(in_place.inner_size, Some(min));
         assert_eq!(in_place.position, Some(Pos2::new(100.0, 100.0)));
 
-        assert_eq!(grow_to_minimum(window(1000.0, 700.0), min, true).inner_size, Some(Vec2::new(1000.0, 700.0)));
+        assert_eq!(apply_start_size(window(1000.0, 700.0), min, false, true).inner_size, Some(Vec2::new(1000.0, 700.0)));
+    }
+
+    #[test]
+    fn always_this_size_shrinks_too() {
+        let wanted = Vec2::new(800.0, 600.0);
+        let last = egui::ViewportBuilder::default()
+            .with_inner_size([1000.0, 700.0])
+            .with_position([100.0, 100.0])
+            .with_maximized(true);
+
+        let centered = apply_start_size(last.clone(), wanted, true, true);
+        assert_eq!(centered.inner_size, Some(wanted));
+        assert_eq!(centered.position, Some(Pos2::new(200.0, 150.0)));
+        assert_eq!(centered.maximized, Some(false));
+
+        let in_place = apply_start_size(last, wanted, true, false);
+        assert_eq!(in_place.inner_size, Some(wanted));
+        assert_eq!(in_place.position, Some(Pos2::new(100.0, 100.0)));
     }
 }

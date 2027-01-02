@@ -36,7 +36,7 @@ For Windows and Linux. Yuva is written in Rust and uses [egui](https://github.co
 - **Settings, controls, About and Properties slide in from the right**, over the picture, instead of opening windows. A click beside the panel, its X or Esc slides it out again.
 - **Adjustable background.** Choose a solid background colour or a checkerboard for transparency.
 - **Open in external editor.** Configure an image editor and a video editor and launch the current file in them (right-click > File operation).
-- **Persistent settings.** Yuva remembers its settings between runs, and its window's size and place (Settings > Window sets the smallest size it opens at). Several windows open at once keep each other's changes.
+- **Persistent settings.** Yuva remembers its settings between runs, and its window's size and place (Settings > Window sets the smallest size it opens at, or one it always opens at; "Tile with Yile" opens it on the half of the screen a snapped Yile leaves free). Several windows open at once keep each other's changes.
 - **Pictures stay current.** A picture that another program saves over (an image editor, say) is shown again as it is now, at the same zoom.
 - **Started without a file**, Yuva opens the folder view, at your home folder, a folder you choose, or wherever it was last (Settings > General > Started without a file).
 - **Video playback.** Videos play through libmpv, with a seek bar, volume, looping and more, and appear in the folder view next to your images. Settings > Video > Show videos turns them off. The pointer hides after a moment over a playing video.

@@ -199,7 +199,7 @@ impl Yuva {
                             )
                             .on_hover_text("In the middle of the main screen, at the size it last had. Takes effect the next time Yuva starts.");
                         });
-                        ui.add_enabled_ui(self.settings.window_start == WindowStart::Centered, |ui| {
+                        ui.add_enabled_ui(self.settings.window_start == WindowStart::Centered && !self.settings.start_size_always, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("Centered at most:");
                                 ui.add(egui::DragValue::new(&mut self.settings.centered_max_w).range(10.0..=100.0).speed(1.0).suffix(" % wide"));
@@ -209,7 +209,7 @@ impl Yuva {
                             .on_hover_text("The largest share of the screen a centred window opens at. Takes effect the next time Yuva starts.");
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("Opens at least:");
+                            ui.label(if self.settings.start_size_always { "Opens at:" } else { "Opens at least:" });
                             ui.add(egui::DragValue::new(&mut self.settings.start_min_w).range(MIN_WINDOW_SIZE.x..=10_000.0).speed(5.0).max_decimals(0).suffix(" px wide"));
                             ui.add(egui::DragValue::new(&mut self.settings.start_min_h).range(MIN_WINDOW_SIZE.y..=10_000.0).speed(5.0).max_decimals(0).suffix(" px tall"));
 
@@ -232,8 +232,12 @@ impl Yuva {
                         })
                         .response
                         .on_hover_text("If the window was last smaller than this, it opens at this size. You can still make it smaller afterwards. Tiled windows and Music mode keep their own size. Takes effect the next time Yuva starts.");
+                        ui.checkbox(&mut self.settings.start_size_always, "Always this size")
+                            .on_hover_text("Every Yuva opens at exactly the size above, whatever size the last one was closed at (and never maximised). Tiling still goes first: a tiled window takes its half of the screen.");
                         ui.checkbox(&mut self.settings.tile_spawn, "Tile new instances")
                             .on_hover_text("When Yuva is snapped to one side of the screen (or maximised), \"Open in new instance\" opens the new window right on top of it, the same size. Otherwise the setting above applies.");
+                        ui.checkbox(&mut self.settings.tile_with_yile, "Tile with Yile")
+                            .on_hover_text("When Yile is snapped to one half of the screen, Yuva opens on the other half. With \"Tile new instances\" on too, a snapped Yuva goes first. Yile floating or maximised: Yuva opens as usual. Not for Music mode.");
 
                         ui.add_space(8.0);
                         ui.strong("Started without a file");
