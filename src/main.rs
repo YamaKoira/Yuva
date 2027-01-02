@@ -64,6 +64,7 @@ mod overlays;
 mod dirwatch;
 mod gallery_ops;
 mod tile;
+mod window_size;
 mod ycore;
 mod anonlog;
 #[cfg(target_os = "linux")]
@@ -396,6 +397,8 @@ struct Yuva {
     settings: Settings,
     /// What was last written to disk, to notice changes and save them at once.
     saved_settings: Settings,
+    /// The window's last real size and place as saved (not a minimised one's, see window_size.rs).
+    last_window: Option<String>,
     /// When this window last wrote them.
     settings_written: Option<Instant>,
     /// The smoothing the current texture was uploaded with.
@@ -556,6 +559,7 @@ impl Yuva {
             applied_smoothing: loaded_settings.smooth_downscaling,
             editor: EditorState::from_options(&loaded_settings.yut_options),
             saved_settings: loaded_settings,
+            last_window: cc.storage.and_then(window_size::saved_window),
             settings_written: None,
             last_click: None,
             preview: None,
@@ -683,6 +687,8 @@ impl eframe::App for Yuva {
                 });
                 if let Some(place) = place {
                     tile::apply(self.own_hwnd, place);
+                } else {
+                    window_size::keep_on_screen(self.own_hwnd);
                 }
             }
         }
@@ -745,6 +751,7 @@ impl eframe::App for Yuva {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        window_size::keep_real_window(storage, &mut self.last_window);
         self.store_settings(storage);
     }
 
@@ -1289,9 +1296,14 @@ fn main() -> eframe::Result {
         // "Centered" in Settings: eframe still puts back the last size (and
         // maximised state), but places the window in the middle of the main screen.
         centered,
-        window_builder: centered.then(|| {
-            let shares = stored_settings().map(|settings| settings.centered_shares()).unwrap_or((0.8, 0.8));
-            Box::new(move |builder| fit_centered_window(builder, shares)) as eframe::WindowBuilderHook
+        // Either way no smaller than the minimum in Settings (the "Centered" limit wins if they clash).
+        window_builder: (music_window.is_none() && !tiled).then(|| {
+            let settings = stored_settings().unwrap_or_default();
+            let (min, shares) = (settings.min_start_size(), settings.centered_shares());
+            Box::new(move |builder| {
+                let builder = window_size::grow_to_minimum(builder, min, centered);
+                if centered { fit_centered_window(builder, shares) } else { builder }
+            }) as eframe::WindowBuilderHook
         }),
         // `--no-vsync` is for testing whether waiting for the display refresh
         // makes the window feel laggy to drag during video.

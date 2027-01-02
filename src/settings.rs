@@ -156,6 +156,9 @@ pub(crate) struct Settings {
     /// "Centered" start: largest window width / height, in percent of the screen.
     pub(crate) centered_max_w: f32,
     pub(crate) centered_max_h: f32,
+    /// The picture window never opens smaller than this (making it smaller afterwards is fine).
+    pub(crate) start_min_w: f32,
+    pub(crate) start_min_h: f32,
     /// Tile-aware windows: "Open in new instance" from a window snapped to one side (or
     /// maximised) opens the new one right on top of it.
     pub(crate) tile_spawn: bool,
@@ -210,6 +213,8 @@ impl Default for Settings {
             window_start: WindowStart::Remember,
             centered_max_w: 80.0,
             centered_max_h: 80.0,
+            start_min_w: 800.0,
+            start_min_h: 600.0,
             tile_spawn: false,
             start_folder: StartFolder::Home,
             start_folder_path: String::new(),
@@ -264,6 +269,12 @@ impl Settings {
     pub(crate) fn centered_shares(&self) -> (f32, f32) {
         let share = |p: f32| if p.is_finite() { p.clamp(10.0, 100.0) / 100.0 } else { 0.8 };
         (share(self.centered_max_w), share(self.centered_max_h))
+    }
+
+    /// The smallest size the picture window opens at, kept sane.
+    pub(crate) fn min_start_size(&self) -> Vec2 {
+        let side = |value: f32, least: f32| if value.is_finite() { value.clamp(least, 10_000.0) } else { least };
+        Vec2::new(side(self.start_min_w, MIN_WINDOW_SIZE.x), side(self.start_min_h, MIN_WINDOW_SIZE.y))
     }
 }
 

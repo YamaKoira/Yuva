@@ -208,6 +208,13 @@ impl Yuva {
                             .response
                             .on_hover_text("The largest share of the screen a centred window opens at. Takes effect the next time Yuva starts.");
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Opens at least:");
+                            ui.add(egui::DragValue::new(&mut self.settings.start_min_w).range(MIN_WINDOW_SIZE.x..=10_000.0).speed(5.0).max_decimals(0).suffix(" px wide"));
+                            ui.add(egui::DragValue::new(&mut self.settings.start_min_h).range(MIN_WINDOW_SIZE.y..=10_000.0).speed(5.0).max_decimals(0).suffix(" px tall"));
+                        })
+                        .response
+                        .on_hover_text("If the window was last smaller than this, it opens at this size. You can still make it smaller afterwards. Tiled windows and Music mode keep their own size. Takes effect the next time Yuva starts.");
                         ui.checkbox(&mut self.settings.tile_spawn, "Tile new instances")
                             .on_hover_text("When Yuva is snapped to one side of the screen (or maximised), \"Open in new instance\" opens the new window right on top of it, the same size. Otherwise the setting above applies.");
 
