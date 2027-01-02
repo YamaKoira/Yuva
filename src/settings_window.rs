@@ -212,6 +212,23 @@ impl Yuva {
                             ui.label("Opens at least:");
                             ui.add(egui::DragValue::new(&mut self.settings.start_min_w).range(MIN_WINDOW_SIZE.x..=10_000.0).speed(5.0).max_decimals(0).suffix(" px wide"));
                             ui.add(egui::DragValue::new(&mut self.settings.start_min_h).range(MIN_WINDOW_SIZE.y..=10_000.0).speed(5.0).max_decimals(0).suffix(" px tall"));
+
+                            // Not while maximised or fullscreen (that's the screen's size), nor from the music window.
+                            let (size, filled) = ui.ctx().input(|i| {
+                                let viewport = i.viewport();
+                                (i.viewport_rect().size(), viewport.maximized == Some(true) || viewport.fullscreen == Some(true))
+                            });
+                            let usable = !filled && self.music.is_none();
+
+                            if ui
+                                .add_enabled(usable, egui::Button::new("Use current"))
+                                .on_hover_text("The size this window has right now: resize it to what you like, then click")
+                                .on_disabled_hover_text("Needs a picture window that isn't maximised or fullscreen")
+                                .clicked()
+                            {
+                                self.settings.start_min_w = size.x.round().max(MIN_WINDOW_SIZE.x);
+                                self.settings.start_min_h = size.y.round().max(MIN_WINDOW_SIZE.y);
+                            }
                         })
                         .response
                         .on_hover_text("If the window was last smaller than this, it opens at this size. You can still make it smaller afterwards. Tiled windows and Music mode keep their own size. Takes effect the next time Yuva starts.");
